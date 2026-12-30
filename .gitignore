@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# Local test/verification artifacts and isolated DSH homes
+.dsh-test/
+
+# Internal planning and verification records
+/docs/
+
+# Local packaging output and tarballs
+dist/
+*.tgz
+
+# Logs and coverage
+*.log
+coverage/
+
+# Local environment / editor / OS files
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
