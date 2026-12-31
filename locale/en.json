@@ -13,6 +13,8 @@
       "saved": "Saved to Prompt Library",
       "saving": "Saving…",
       "savedToast": "Saved to Prompt Library",
+      "savedPromptToast": "Saved prompt to Prompt Library",
+      "savedFullReplyToast": "Saved full reply to Prompt Library",
       "fenceTooltip": "Save this prompt to Prompt Library",
       "fenceSaved": "Prompt saved",
       "failed": "Could not save this prompt",
@@ -32,7 +34,7 @@
       "refresh": "Refresh prompt library",
       "loading": "Loading prompts…",
       "emptyTitle": "Your Prompt Library is waiting for a spark",
-      "emptyBody": "Tap the little sparkle beside any finished reply and it lands here with a name of its own. No forms, no title typing.",
+      "emptyBody": "Tap the little sparkle beside any finished reply, or add a prompt of your own. No title typing.",
       "emptyHint": "Saved replies stay on this computer, even if you uninstall the plugin.",
       "noResults": "No prompts match “{query}”.",
       "clearSearch": "Clear search",
@@ -76,7 +78,23 @@
       "offline": "Could not reach the Prompt Library.",
       "notFound": "This prompt no longer exists.",
       "sourceBlock": "Prompt block",
-      "sourceMessage": "Reply"
+      "sourceMessage": "Reply",
+      "addPrompt": "Add prompt",
+      "addTitle": "Add a prompt",
+      "addBody": "Prompt body",
+      "addPlaceholder": "Write a reusable prompt…",
+      "addSave": "Save",
+      "adding": "Saving…",
+      "added": "Prompt added to the library"
+    },
+    "dialog": {
+      "title": "Prompt Library",
+      "close": "Close Prompt Library"
+    },
+    "launcher": {
+      "label": "Prompts",
+      "ariaLabel": "Prompts ({count} saved)",
+      "tooltip": "Open Prompt Library"
     }
   }
 }

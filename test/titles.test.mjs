@@ -533,3 +533,206 @@ test('titleMaxInputChars truncation counts code points (astral emoji are not spl
   assert.ok(userText.endsWith('😀'.repeat(3)))
   assert.ok(!userText.endsWith('😀'.repeat(4)))
 })
+
+test('the title system prompt names the stored body language and a compatible first title settles after one call', async t => {
+  let captured
+  const env = await setupService(t, {
+    llm: {
+      stream: ({ options }) => {
+        captured = options
+        return titleStream('海港清晨问候')
+      },
+    },
+  })
+  const body = '写一段海港清晨的提示词，用来向早班渡轮船员说明天气和出发时间。'
+  const saved = await env.store.save({ body, source: null })
+  env.titles.schedule(saved.prompt.id)
+  await env.titles.whenIdle()
+
+  assert.equal(env.llm.record.streams.length, 1, 'a compatible first title needs no retry')
+  assert.equal(env.slot.record.resolves.length, 1)
+  assert.match(captured.system, /Write the title in Chinese \(zh\)\./)
+  assert.doesNotMatch(captured.system, /prompt's own language/i)
+  const record = await env.store.get(saved.prompt.id)
+  assert.equal(record.titleState, 'ready')
+  assert.equal(record.titleSource, 'auxiliary')
+  assert.equal(record.title, '海港清晨问候')
+  assert.equal(record.titleError, undefined)
+})
+
+test('a confident wrong-language title is retried once with the same target and settles ready on the retry', async t => {
+  const attempts = []
+  const env = await setupService(t, {
+    llm: {
+      stream: ({ options }) => {
+        attempts.push(options)
+        if (attempts.length === 1) return titleStream('Write a calm harbor status update for the ferry crew')
+        return titleStream('海港清晨提示词')
+      },
+    },
+  })
+  const body = '写一段海港清晨的提示词，用来向早班渡轮船员说明天气和出发时间。'
+  const saved = await env.store.save({ body, source: null })
+  env.titles.schedule(saved.prompt.id)
+  await env.titles.whenIdle()
+
+  assert.equal(attempts.length, 2, 'exactly one retry in the same job')
+  assert.equal(env.slot.record.resolves.length, 2, 'the retry re-resolves the same auxiliary route')
+  assert.match(attempts[0].system, /Write the title in Chinese \(zh\)\./)
+  assert.equal(attempts[1].system, attempts[0].system, 'the retry passes the same explicit target')
+  assert.equal(attempts[1].signal, attempts[0].signal, 'both attempts share the job signal/timeout budget')
+  assert.match(attempts[1].messages[0].content[0].text, /海港清晨的提示词/)
+  const record = await env.store.get(saved.prompt.id)
+  assert.equal(record.titleState, 'ready')
+  assert.equal(record.titleSource, 'auxiliary')
+  assert.equal(record.title, '海港清晨提示词')
+  assert.equal(record.titleError, undefined)
+})
+
+test('two confident wrong-language titles settle to the deterministic body-derived fallback with a bounded diagnostic', async t => {
+  const wrongTitles = [
+    'Write a calm harbor status update for the ferry crew',
+    'Draft a short guide about the morning ferry schedule',
+  ]
+  let calls = 0
+  const env = await setupService(t, {
+    llm: {
+      stream: () => {
+        const title = wrongTitles[calls] ?? 'Unexpected extra attempt'
+        calls += 1
+        return titleStream(title)
+      },
+    },
+  })
+  const body = '写一段海港清晨的提示词，用来向早班渡轮船员说明天气和出发时间。'
+  const saved = await env.store.save({ body, source: null })
+  const id = saved.prompt.id
+  env.titles.schedule(id)
+  await env.titles.whenIdle()
+
+  assert.equal(calls, 2, 'only one retry; no third attempt')
+  const record = await env.store.get(id)
+  assert.equal(record.titleState, 'fallback')
+  assert.equal(record.titleSource, 'fallback')
+  assert.equal(record.title, fallbackTitle(body, DEFAULT_LIMITS.maxTitleChars))
+  assert.notEqual(record.title, wrongTitles[0])
+  assert.notEqual(record.title, wrongTitles[1])
+  assert.equal(typeof record.titleError, 'string')
+  assert.ok(Array.from(record.titleError).length > 0 && Array.from(record.titleError).length <= 200)
+  assert.match(record.titleError, /title language mismatch/i)
+  assert.match(record.titleError, /zh \(Chinese\)/)
+  assert.match(record.titleError, /en \(English\)/)
+  assert.equal(record.titledAt, record.updatedAt)
+  assert.equal(record.body, body, 'the stored body is untouched')
+  assert.equal((await env.store.list()).length, 1, 'the prompt is never removed')
+})
+
+test('non-language title failures still fall back immediately without a retry', async t => {
+  let calls = 0
+  const env = await setupService(t, {
+    llm: {
+      stream: () => {
+        calls += 1
+        if (calls === 1) {
+          return titleStream('', { kind: 'error', failure: { code: 'SERVER', message: 'upstream boom' } })
+        }
+        return titleStream('海港清晨提示词')
+      },
+    },
+  })
+  const body = '写一段海港清晨的提示词，用来向早班渡轮船员说明天气和出发时间。'
+  const saved = await env.store.save({ body, source: null })
+  env.titles.schedule(saved.prompt.id)
+  await env.titles.whenIdle()
+
+  assert.equal(calls, 1, 'non-language failure is settled on the first attempt')
+  const record = await env.store.get(saved.prompt.id)
+  assert.equal(record.titleState, 'fallback')
+  assert.equal(record.titleSource, 'fallback')
+  assert.equal(record.title, fallbackTitle(body, DEFAULT_LIMITS.maxTitleChars))
+  assert.match(record.titleError, /SERVER/)
+  assert.doesNotMatch(record.titleError, /language mismatch/i)
+})
+
+test('the title retry shares the job timeout budget and a timeout during retry settles to a timeout fallback', async t => {
+  const never = deferred()
+  let calls = 0
+  let capturedSignal
+  const env = await setupService(t, {
+    limits: { titleTimeoutMs: 80 },
+    llm: {
+      stream: ({ options }) => {
+        calls += 1
+        capturedSignal = options.signal
+        if (calls === 1) return titleStream('Write a calm harbor status update for the ferry crew')
+        return gatedTextStream('海港清晨提示词', never)
+      },
+    },
+  })
+  t.after(() => never.resolve())
+  const body = '写一段海港清晨的提示词，用来向早班渡轮船员说明天气和出发时间。'
+  const saved = await env.store.save({ body, source: null })
+  env.titles.schedule(saved.prompt.id)
+  await env.titles.whenIdle()
+
+  assert.equal(calls, 2, 'the retry starts inside the same job')
+  assert.equal(capturedSignal.aborted, true)
+  const record = await env.store.get(saved.prompt.id)
+  assert.equal(record.titleState, 'fallback')
+  assert.equal(record.titleSource, 'fallback')
+  assert.equal(record.title, fallbackTitle(body, 60))
+  assert.equal(record.titleError, 'timeout after 80ms')
+  never.resolve()
+})
+
+test('block, manual, and extracted saves all derive the title target from the stored body', async t => {
+  const cases = [
+    {
+      label: 'block',
+      body: 'Write a calm harbor status update for the ferry crew.',
+      source: { kind: 'block', sessionId: 'session-block-1', lang: 'prompt' },
+      targetPattern: /Write the title in English \(en\)\./,
+      title: 'Harbor Ferry Status Update',
+    },
+    {
+      label: 'manual',
+      body: '请写一段海港清晨的提示词，用来向早班渡轮船员说明天气和出发时间。',
+      source: null,
+      targetPattern: /Write the title in Chinese \(zh\)\./,
+      title: '海港清晨提示词',
+    },
+    {
+      label: 'extracted',
+      body: '海港の朝の様子を落ち着いて伝えるプロンプトを書いてください。',
+      source: { kind: 'message', sessionId: 'session-extract-1', messageId: 'message-extract-1' },
+      targetPattern: /Write the title in Japanese \(ja\)\./,
+      title: '海港の朝の様子',
+    },
+  ]
+  const env = await setupService(t, {
+    llm: {
+      stream: ({ options }) => {
+        const text = options.messages[0].content[0].text
+        const entry = cases.find(candidate => text.includes(candidate.body))
+        assert.ok(entry, 'the stream receives the stored body verbatim')
+        return titleStream(entry.title)
+      },
+    },
+  })
+  for (const entry of cases) {
+    const saved = await env.store.save({ body: entry.body, source: entry.source })
+    env.titles.schedule(saved.prompt.id)
+    await env.titles.whenIdle()
+    const record = await env.store.get(saved.prompt.id)
+    assert.equal(record.titleState, 'ready', `${entry.label}: ${JSON.stringify(record)}`)
+    assert.equal(record.titleSource, 'auxiliary', entry.label)
+    assert.equal(record.title, entry.title, entry.label)
+    assert.equal(record.body, entry.body, `${entry.label}: body preserved`)
+    assert.deepEqual(record.source, entry.source, `${entry.label}: source preserved`)
+  }
+  const systems = env.llm.record.streams.map(stream => stream.options.system)
+  assert.equal(systems.length, cases.length, 'one call per compatible title')
+  for (let index = 0; index < cases.length; index += 1) {
+    assert.match(systems[index], cases[index].targetPattern, `${cases[index].label}: explicit target`)
+  }
+})

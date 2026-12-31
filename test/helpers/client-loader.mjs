@@ -26,13 +26,14 @@ export async function loadClientModule(options = {}) {
   // eslint-disable-next-line no-new-func
   new Function('window', 'module', code)(windowObject, { exports: {} })
   if (captured === undefined) throw new Error('client.js did not call window.__ModuleLoader__.load')
-  const { React, mount } = createMiniReact()
+  const { React, ReactDOM, mount } = createMiniReact()
   const api = captured.factory(name => {
     if (name === 'react') return React
+    if (name === 'react-dom') return ReactDOM
     throw new Error(`unexpected require(${name})`)
   })
   const emitWindow = (type, event) => {
     for (const fn of [...(listeners.get(type) ?? [])]) fn(event)
   }
-  return { api, React, mount, definition: captured, code, window: windowObject, listeners, emitWindow }
+  return { api, React, ReactDOM, mount, definition: captured, code, window: windowObject, listeners, emitWindow }
 }

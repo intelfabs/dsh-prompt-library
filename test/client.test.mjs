@@ -42,16 +42,18 @@ test('the module-loader bundle registers id dsh-prompt-library and returns the d
   assert.equal(I.SLOT_ACTION, 'conversation.chat.assistant-actions')
   assert.equal(I.SLOT_FENCE, 'conversation.chat.markdown.fence')
   assert.equal(I.SLOT_TAB, 'sidebar.right.pane.tab')
+  assert.equal(I.SLOT_LAUNCHER, 'conversation.input.right')
   const required = [
     'CSS', 'en', 'zh', 'EN', 'ZH', 'appRoot', 'apiUrl', 'createApi', 'createPromptStore',
     'getSharedStore', 'disposeSharedStore', 'useStoreState', 'filterPrompts', 'matchesQuery',
     'findSavedMessage', 'findSavedBlock', 'insertPrompt', 'buildTabDefinition', 'injectCss',
     'SavePromptAction', 'PromptFenceLayer', 'PromptLibraryTab',
+    'PromptLibraryPanel', 'PromptLibraryDialog', 'PromptLibraryLauncher',
   ]
   for (const name of required) assert.notEqual(I[name], undefined, `internals.${name}`)
 })
 
-test('en/zh dictionaries are flat, non-empty, and match the locale JSON files for shared keys', async () => {
+test('en/zh dictionaries are flat, non-empty, and key-identical to the locale JSON files', async () => {
   const read = async lang => JSON.parse(await readFile(new URL(`../locale/${lang}.json`, import.meta.url), 'utf8'))
   const flatten = (value, prefix = '', out = {}) => {
     for (const [key, child] of Object.entries(value)) {
@@ -63,23 +65,27 @@ test('en/zh dictionaries are flat, non-empty, and match the locale JSON files fo
   for (const [lang, dict] of [['en', I.en], ['zh', I.zh]]) {
     const json = flatten((await read(lang)).strings)
     assert.deepEqual(Object.keys(dict).sort(), Object.keys(I[lang === 'en' ? 'EN' : 'ZH']).sort())
+    assert.deepEqual(Object.keys(dict).sort(), Object.keys(json).sort(), `${lang} bundled and JSON key sets match`)
     for (const [key, value] of Object.entries(dict)) {
       assert.equal(typeof value, 'string', `${lang} ${key}`)
       assert.ok(value.trim() !== '', `${lang} ${key} nonblank`)
-      assert.equal(dict[key], value)
-    }
-    // Core contract strings must match the locale JSON shipped for the host/plugin UI.
-    for (const key of ['tab.title', 'tab.guideDescription', 'save.tooltip', 'save.saved', 'save.fenceTooltip']) {
-      assert.equal(typeof json[key], 'string', `${lang} JSON has ${key}`)
       assert.equal(dict[key], json[key], `${lang} ${key} matches locale/${lang}.json`)
     }
   }
+  assert.deepEqual(Object.keys(I.en).sort(), Object.keys(I.zh).sort())
   assert.equal(I.en['tab.title'], 'Prompt Library')
   assert.equal(I.en['save.tooltip'], 'Save to Prompt Library')
   assert.equal(I.en['save.saved'], 'Saved to Prompt Library')
+  assert.equal(I.en['save.savedPromptToast'], 'Saved prompt to Prompt Library')
+  assert.equal(I.en['save.savedFullReplyToast'], 'Saved full reply to Prompt Library')
   assert.equal(I.en['tabUi.searchLabel'], 'Search prompts')
   assert.equal(I.en['tabUi.search'], 'Search titles and prompts')
+  assert.equal(I.en['tabUi.addPrompt'], 'Add prompt')
+  assert.equal(I.en['launcher.label'], 'Prompts')
+  assert.equal(I.en['dialog.close'], 'Close Prompt Library')
   assert.equal(I.zh['tab.title'], '提示词库')
+  assert.equal(I.zh['launcher.label'], '提示词')
+  assert.equal(I.zh['save.savedPromptToast'], '已保存提示词到提示词库')
 })
 
 test('url helpers build same-origin plugin paths from document.baseURI-style bases', () => {
@@ -119,6 +125,14 @@ test('createApi sends same-origin JSON requests with no-store credentials and ma
 
   await client.createBlock({ sessionId: 's1', lang: 'prompt', code: 'Code' })
   assert.deepEqual(JSON.parse(calls.at(-1).init.body), { sessionId: 's1', block: { lang: 'prompt', code: 'Code' } })
+
+  await client.add('Manual prompt body')
+  const addCall = calls.at(-1)
+  assert.equal(addCall.init.method, 'POST')
+  assert.equal(addCall.url, '/app/plugins/dsh-prompt-library/prompts')
+  assert.equal(addCall.init.credentials, 'same-origin')
+  assert.equal(addCall.init.cache, 'no-store')
+  assert.deepEqual(JSON.parse(addCall.init.body), { body: 'Manual prompt body' })
 
   await client.update('p_1', 'New body')
   const patch = calls.at(-1)
@@ -232,6 +246,10 @@ test('translation, tab definition and error-text mapping use the bundled diction
   assert.equal(I.interpolate('{missing} stays', {}), '{missing} stays')
   assert.equal(I.translateDict(I.en, 'nope.key'), 'nope.key')
   assert.equal(tEn('tabUi.insertLabel', { title: 'X' }), 'Use prompt: X')
+  assert.equal(tEn('launcher.ariaLabel', { count: 3 }), 'Prompts (3 saved)')
+  assert.equal(tZh('launcher.ariaLabel', { count: 3 }), '提示词（已保存 3 条）')
+  assert.equal(tEn('save.savedPromptToast'), 'Saved prompt to Prompt Library')
+  assert.equal(tEn('save.savedFullReplyToast'), 'Saved full reply to Prompt Library')
 
   const enDef = I.buildTabDefinition(tEn)
   assert.equal(enDef.id, 'dsh-prompt-library')
@@ -259,7 +277,7 @@ test('translation, tab definition and error-text mapping use the bundled diction
   assert.equal(I.actionErrorText({}, tEn, 'tabUi.regenerateFailed'), I.en['tabUi.regenerateFailed'])
 })
 
-test('apply() registers locale, sidebar tab type/body and action/fence slots with the contract ids', async () => {
+test('apply() registers locale, sidebar tab type/body, action/fence and composer launcher slots with the contract ids', async () => {
   const effects = []
   const locales = []
   const tabs = []
@@ -299,9 +317,10 @@ test('apply() registers locale, sidebar tab type/body and action/fence slots wit
       'conversation.chat.assistant-actions',
       'conversation.chat.markdown.fence',
       'sidebar.right.pane.tab',
+      'conversation.input.right',
     ])
-    assert.equal(slots.length, 3)
-    const [action, fence, tab] = slots
+    assert.equal(slots.length, 4)
+    const [action, fence, tab, launcher] = slots
     assert.equal(action.def.name, 'conversation.chat.assistant-actions')
     assert.equal(action.def.id, 'save-prompt')
     assert.equal(action.def.order, 30)
@@ -317,6 +336,12 @@ test('apply() registers locale, sidebar tab type/body and action/fence slots wit
     assert.equal(tab.def.key, 'dsh-prompt-library')
     assert.equal(tab.def.locale, 'dsh-prompt-library')
     assert.equal(tab.component, I.PromptLibraryTab)
+    assert.equal(launcher.def.name, 'conversation.input.right')
+    assert.equal(launcher.def.order, 900)
+    assert.equal(launcher.def.locale, 'dsh-prompt-library')
+    assert.equal(typeof launcher.def.inject, 'function')
+    assert.deepEqual(launcher.def.inject('session-launch'), { plSessionId: 'session-launch' })
+    assert.equal(launcher.component, I.PromptLibraryLauncher)
 
     // CSS injection in a DOM-less environment is a safe no-op; injected styles are tagged in source.
     for (const effect of effects) {
@@ -332,11 +357,12 @@ test('apply() registers locale, sidebar tab type/body and action/fence slots wit
 })
 
 function makeFetchStoreClient(initialPrompts = []) {
-  const calls = { list: 0, createMessage: [], createBlock: [], update: [], remove: [], regenerate: [] }
+  const calls = { list: 0, createMessage: [], createBlock: [], add: [], update: [], remove: [], regenerate: [] }
   const handlers = {
     list: async () => ({ ok: true, version: 1, prompts: initialPrompts, count: initialPrompts.length, limits: { maxPrompts: 50, maxBodyChars: 500, maxTitleChars: 60 } }),
     createMessage: async () => { throw new Error('not configured') },
     createBlock: async () => { throw new Error('not configured') },
+    add: async () => { throw new Error('not configured') },
     update: async () => { throw new Error('not configured') },
     remove: async () => { throw new Error('not configured') },
     regenerate: async () => { throw new Error('not configured') },
@@ -346,6 +372,7 @@ function makeFetchStoreClient(initialPrompts = []) {
     list() { calls.list += 1; return listImpl.current() },
     createMessage(ids) { calls.createMessage.push(ids); return handlers.createMessage(ids) },
     createBlock(input) { calls.createBlock.push(input); return handlers.createBlock(input) },
+    add(body) { calls.add.push(body); return handlers.add(body) },
     update(id, body) { calls.update.push({ id, body }); return handlers.update(id, body) },
     remove(id) { calls.remove.push(id); return handlers.remove(id) },
     regenerate(id) { calls.regenerate.push(id); return handlers.regenerate(id) },
@@ -405,10 +432,11 @@ test('client store: saveMessage dedupes in flight, short-circuits already-saved 
   assert.equal(calls.createMessage.length, 1, 'second click while in flight shares the first request')
   assert.equal(p1, p2)
   const savedPrompt = prompt('p_saved', { titleState: 'pending', source: { kind: 'message', sessionId: 'session-1', messageId: 'message-1' } })
-  firstGate.resolve({ ok: true, created: true, deduped: false, prompt: savedPrompt })
+  firstGate.resolve({ ok: true, created: true, deduped: false, savedAs: 'prompt', prompt: savedPrompt })
   const [r1, r2] = await Promise.all([p1, p2])
-  assert.deepEqual(r1, { ok: true, prompt: savedPrompt, created: true, deduped: false })
+  assert.deepEqual(r1, { ok: true, prompt: savedPrompt, created: true, deduped: false, savedAs: 'prompt' })
   assert.equal(r2, r1)
+  assert.equal(Object.prototype.hasOwnProperty.call(store.getState().prompts[0], 'savedAs'), false, 'savedAs is never persisted in a record')
   assert.equal(store.getState().prompts.length, 1)
   assert.equal(store.getState().pendingKeys['m:session-1:message-1'], undefined)
   assert.equal(store.getState().count, 1)
@@ -419,13 +447,27 @@ test('client store: saveMessage dedupes in flight, short-circuits already-saved 
   assert.equal(third.deduped, true)
   assert.equal(third.created, false)
   assert.equal(third.prompt.id, 'p_saved')
+  assert.equal(third.savedAs, 'full-reply')
 
   // deduped server response is still treated as success and upserts the existing record
-  handlers.createMessage = async () => ({ ok: true, created: false, deduped: true, prompt: prompt('p_other', { body: 'Dup', source: { kind: 'message', sessionId: 's2', messageId: 'm2' } }) })
+  handlers.createMessage = async () => ({ ok: true, created: false, deduped: true, savedAs: 'prompt', prompt: prompt('p_other', { body: 'Dup', source: { kind: 'message', sessionId: 's2', messageId: 'm2' } }) })
   const deduped = await store.saveMessage('s2', 'm2')
   assert.equal(deduped.deduped, true)
   assert.equal(deduped.created, false)
+  assert.equal(deduped.savedAs, 'prompt')
   assert.equal(store.getState().prompts.some(p => p.id === 'p_other'), true)
+
+  // a legacy host response without savedAs defaults to full-reply; savedAs never leaks into the stored record
+  handlers.createMessage = async () => ({
+    ok: true,
+    created: true,
+    deduped: false,
+    prompt: { ...prompt('p_legacy', { source: { kind: 'message', sessionId: 's-legacy', messageId: 'm-legacy' } }), savedAs: 'prompt' },
+  })
+  const legacy = await store.saveMessage('s-legacy', 'm-legacy')
+  assert.equal(legacy.savedAs, 'full-reply')
+  assert.equal(Object.prototype.hasOwnProperty.call(legacy.prompt, 'savedAs'), false)
+  assert.equal(Object.prototype.hasOwnProperty.call(store.getState().prompts.find(p => p.id === 'p_legacy'), 'savedAs'), false)
 
   // failure clears the in-flight marker and leaves existing prompts intact
   handlers.createMessage = async () => { const error = new Error('Prompt Library is full (50 prompts).'); error.code = 'limit-reached'; error.status = 409; throw error }
@@ -451,13 +493,86 @@ test('client store: saveBlock dedupes on normalized code and upserts block promp
   assert.equal(calls.createBlock[0].sessionId, 'session-b')
   assert.equal(calls.createBlock[0].lang, 'prompt')
   const blockPrompt = prompt('p_block', { body: 'Line1\nLine2', source: { kind: 'block', sessionId: 'session-b', lang: 'prompt' } })
-  gate.resolve({ ok: true, created: true, deduped: false, prompt: blockPrompt })
+  gate.resolve({ ok: true, created: true, deduped: false, savedAs: 'prompt', prompt: blockPrompt })
   const result = await p1
   assert.equal(result.prompt.id, 'p_block')
+  assert.equal(result.savedAs, 'prompt')
   assert.equal(store.getState().prompts.some(p => p.id === 'p_block'), true)
   const again = await store.saveBlock('session-b', 'prompt', 'Line1\r\nLine2')
   assert.equal(again.alreadySaved, true)
+  assert.equal(again.savedAs, 'prompt')
   assert.equal(calls.createBlock.length, 1)
+
+  // legacy block response without savedAs still reports prompt
+  handlers.createBlock = async () => ({ ok: true, created: true, deduped: false, prompt: blockPrompt })
+  // fresh store so the existing block lookup does not short-circuit
+  const second = I.createPromptStore({ api: fakeApi, setTimeoutImpl: timers.setTimeoutImpl, clearTimeoutImpl: timers.clearTimeoutImpl })
+  second.subscribe(() => {})
+  await flush()
+  const legacy = await second.saveBlock('session-b', 'prompt', 'Other block')
+  assert.equal(legacy.savedAs, 'prompt')
+  second.dispose()
+  store.dispose()
+})
+
+test('client store: addPrompt dedupes in flight by normalized body, upserts source-null prompts, polls titles and propagates errors', async () => {
+  const { fakeApi, calls, handlers, listImpl } = makeFetchStoreClient()
+  const timers = makeFakeTimers()
+  const store = I.createPromptStore({ api: fakeApi, setTimeoutImpl: timers.setTimeoutImpl, clearTimeoutImpl: timers.clearTimeoutImpl, pollIntervalMs: 25 })
+  store.subscribe(() => {})
+  await flush()
+  const gate = deferred()
+  handlers.add = () => gate.promise
+  const p1 = store.addPrompt('Line1\r\nLine2')
+  assert.equal(store.getState().pendingKeys['add:Line1\nLine2'], true)
+  const p2 = store.addPrompt('Line1\nLine2')
+  assert.equal(p1, p2, 'same normalized body shares the in-flight promise')
+  assert.equal(calls.add.length, 1)
+  assert.equal(calls.add[0], 'Line1\r\nLine2', 'the typed draft is sent as the body')
+  const manual = prompt('p_manual', { body: 'Line1\nLine2', titleState: 'pending', titleSource: undefined, titledAt: undefined, source: null })
+  gate.resolve({ ok: true, created: true, deduped: false, savedAs: 'prompt', prompt: { ...manual, savedAs: 'full-reply' } })
+  const [r1, r2] = await Promise.all([p1, p2])
+  assert.equal(r1, r2)
+  assert.equal(r1.savedAs, 'prompt')
+  assert.equal(r1.created, true)
+  assert.equal(r1.deduped, false)
+  assert.equal(Object.prototype.hasOwnProperty.call(r1.prompt, 'savedAs'), false)
+  assert.equal(r1.prompt.source, null)
+  assert.equal(store.getState().pendingKeys['add:Line1\nLine2'], undefined)
+  assert.equal(store.getState().count, 1)
+  assert.equal(Object.prototype.hasOwnProperty.call(store.getState().prompts[0], 'savedAs'), false)
+  assert.equal(timers.pending.size, 1, 'a pending manual prompt schedules title polling')
+  assert.equal([...timers.pending.values()][0].ms, 25)
+  listImpl.current = async () => ({ ok: true, prompts: [{ ...manual, titleState: 'ready', title: 'Manual title' }], limits: store.getState().limits })
+  timers.runAll()
+  await flush()
+  assert.equal(store.getState().prompts[0].title, 'Manual title')
+  assert.equal(timers.pending.size, 0)
+
+  // duplicate is propagated with its code/existingId and leaves the pending key clean
+  handlers.add = async () => {
+    const error = new Error('That prompt already exists in the library.')
+    error.code = 'duplicate'
+    error.status = 409
+    error.existingId = 'p_existing'
+    throw error
+  }
+  await assert.rejects(() => store.addPrompt('Duplicate body'), error => (
+    error.code === 'duplicate' && error.status === 409 && error.existingId === 'p_existing'
+  ))
+  assert.equal(store.getState().pendingKeys['add:Duplicate body'], undefined)
+  assert.equal(store.getState().prompts.length, 1, 'a rejected duplicate does not alter the list')
+
+  // corrupt store error propagates and flips corrupt state
+  handlers.add = async () => {
+    const error = new Error('Prompt Library storage is damaged and was not modified: invalid JSON')
+    error.code = 'store-corrupt'
+    error.status = 409
+    throw error
+  }
+  await assert.rejects(() => store.addPrompt('Another body'), error => error.code === 'store-corrupt')
+  assert.equal(store.getState().corrupt, true)
+  assert.equal(store.getState().pendingKeys['add:Another body'], undefined)
   store.dispose()
 })
 
@@ -693,21 +808,30 @@ test('insertPrompt falls back to scope.bail, then clipboard, and reports clipboa
 test('static client source guards: stable hooks, no title editor, required data-pl hooks, reduced motion and theme tokens', async () => {
   // Every contract hook id placed as a literal in the client source.
   const requiredHooks = [
-    'data-pl-save-button', 'data-pl-saved', 'data-pl-busy', 'data-pl-message-id', 'data-pl-toast',
+    'data-pl-save-button', 'data-pl-saved', 'data-pl-saved-as', 'data-pl-busy', 'data-pl-message-id', 'data-pl-toast',
     'data-pl-fence', 'data-pl-fence-save', 'data-pl-fence-saved', 'data-pl-fence-busy',
     'data-pl-tab', 'data-pl-search', 'data-pl-count', 'data-pl-card', 'data-pl-id', 'data-pl-title',
     'data-pl-title-pending', 'data-pl-title-fallback', 'data-pl-insert', 'data-pl-regenerate', 'data-pl-edit',
     'data-pl-delete', 'data-pl-confirm', 'data-pl-confirm-delete', 'data-pl-cancel-delete', 'data-pl-editor',
     'data-pl-save-edit', 'data-pl-cancel-edit', 'data-pl-tab-status', 'data-pl-corrupt', 'data-pl-empty',
+    'data-pl-add', 'data-pl-add-empty', 'data-pl-add-form', 'data-pl-add-body', 'data-pl-add-save',
+    'data-pl-add-cancel', 'data-pl-add-error', 'data-pl-add-count',
+    'data-pl-launcher', 'data-pl-launcher-count', 'data-pl-dialog-backdrop', 'data-pl-dialog',
+    'data-pl-dialog-close', 'data-pl-saved-as',
   ]
   for (const hook of requiredHooks) assert.ok(clientSource.includes(hook), `client.js must contain ${hook}`)
   // No title input / title editor / modal patterns for titles.
   assert.doesNotMatch(clientSource, /aria-label=["'](?:Edit|Set|Change)?\s*Title/i)
   assert.doesNotMatch(clientSource, /data-pl-title-(?:input|edit)/)
   assert.doesNotMatch(clientSource, /<input\b/i)
-  // Only one `<input` vnode exists (the search field) and only one textarea (the body editor).
+  // Only one `<input` vnode exists (the search field); two body-only textareas (edit + add).
   assert.equal((clientSource.match(/h\('input'/g) ?? []).length, 1, 'search is the only input element')
-  assert.equal((clientSource.match(/h\('textarea'/g) ?? []).length, 1, 'body editor is the only textarea')
+  assert.equal((clientSource.match(/h\('textarea'/g) ?? []).length, 2, 'body edit and add are the only textareas')
+  assert.match(clientSource, /h\('textarea', \{\s*className: 'pl-textarea pl-add-textarea',\s*'data-pl-add-body': '1'/, 'the add textarea is body-only')
+  assert.match(clientSource, /const ReactDOM = require\('react-dom'\)/)
+  assert.match(clientSource, /ReactDOM\.createPortal\(backdrop, document\.body\)/)
+  assert.match(clientSource, /role: 'dialog'/)
+  assert.match(clientSource, /'aria-modal': 'true'/)
   // No modal/dialog or window.prompt usage.
   assert.doesNotMatch(clientSource, /window\.prompt\s*\(/)
   assert.doesNotMatch(clientSource, /showModal\s*\(|<dialog\b/)
@@ -722,6 +846,16 @@ test('static client source guards: stable hooks, no title editor, required data-
   assert.match(css, /--dsw-alias-label-accent/)
   assert.match(css, /--dsw-alias-state-error-primary/)
   assert.match(css, /--dsh-content-font-delta/)
+  assert.match(css, /\.pl-launcher\{/)
+  assert.match(css, /\.pl-dialog-backdrop\{position:fixed;inset:0;/)
+  assert.match(css, /\.pl-dialog\{/)
+  assert.match(css, /\.pl-add-form\{/)
+  assert.match(css, /--dsw-alias-bg-layer-1/)
+  assert.match(css, /--dsw-alias-label-on-color/)
+  assert.match(css, /@media \(max-width:640px\)/)
+  assert.match(css, /\.pl-dialog-backdrop\{padding:0;align-items:flex-end\}/)
+  assert.match(css, /\.pl-root \*,\.pl-action-wrap \*,\.pl-launcher-wrap \*,\.pl-dialog-backdrop,\.pl-dialog,\.pl-dialog \*/)
+  assert.match(css, /@media \(prefers-reduced-motion:reduce\)/)
   assert.match(clientSource, /style\[data-dsh-plugin="\' \+ ID \+ \'"\]|data-dsh-plugin/)
   assert.match(clientSource, /document\.querySelector\(selector\)/)
 

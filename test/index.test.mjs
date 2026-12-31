@@ -43,7 +43,7 @@ function createFakeCordis({ llm, auxiliaryModel, webServer } = {}) {
 }
 
 function createFakeAuxiliaryModel() {
-  const captured = { checked: [], registered: [] }
+  const captured = { checked: [], registered: [], selected: [] }
   const tasks = new Map()
   return {
     captured,
@@ -55,13 +55,14 @@ function createFakeAuxiliaryModel() {
       tasks.set(descriptor.id, [descriptor])
       return () => tasks.delete(descriptor.id)
     },
-    select() {
+    select(descriptor) {
+      captured.selected.push(descriptor.id)
       return { route: { provider: 'stub-provider', model: 'stub-model' }, configure: controls => controls }
     },
   }
 }
 
-test('apply() binds the auxiliary prompt-title task with exact metadata, configures limits/paths and registers routes', async t => {
+test('apply() binds both auxiliary tasks with exact metadata, configures limits/paths and registers routes', async t => {
   const home = await makeTempDir('dsh-prompt-library-index-')
   t.after(() => cleanup(home))
   const auxiliaryModel = createFakeAuxiliaryModel()
@@ -74,13 +75,15 @@ test('apply() binds the auxiliary prompt-title task with exact metadata, configu
   const { ctx, disposers } = createFakeCordis({ llm, auxiliaryModel, webServer })
 
   assert.equal(index.name, 'dsh-prompt-library')
-  const handles = index.apply(ctx, { home, limits: { titleConcurrency: 1, maxPrompts: 7 } })
+  const handles = index.apply(ctx, { home, limits: { titleConcurrency: 1, maxPrompts: 7, selectorTimeoutMs: 1234 } })
 
   // AuxiliaryModel.bindSlot contract (proven through the real installed implementation).
-  assert.equal(captured.checked.length, 1)
-  assert.equal(captured.registered.length, 1)
+  assert.equal(captured.checked.length, 2)
+  assert.equal(captured.registered.length, 2)
   const descriptor = captured.registered[0]
+  const selectorDescriptor = captured.registered[1]
   assert.equal(captured.checked[0], descriptor)
+  assert.equal(captured.checked[1], selectorDescriptor)
   assert.equal(descriptor.id, 'prompt-title')
   assert.equal(descriptor.defaultModel, 'auxiliary')
   assert.equal(descriptor.defaultEffort, 'lowest')
@@ -88,6 +91,19 @@ test('apply() binds the auxiliary prompt-title task with exact metadata, configu
   assert.equal(descriptor.rowId, 'dsh-prompt-library', 'rowId derives from ctx.fiber.entry.options.id')
   assert.equal(descriptor.label.en, 'Prompt titles')
   assert.equal(descriptor.label.zh, '提示词标题')
+  assert.equal(selectorDescriptor.id, 'prompt-extract')
+  assert.equal(selectorDescriptor.defaultModel, 'auxiliary')
+  assert.equal(selectorDescriptor.defaultEffort, 'lowest')
+  assert.equal(selectorDescriptor.settingsNs, 'auxiliary-model-prompt-extract')
+  assert.equal(selectorDescriptor.rowId, 'dsh-prompt-library', 'rowId derives from ctx.fiber.entry.options.id')
+  assert.equal(selectorDescriptor.label.en, 'Prompt selection')
+  assert.equal(selectorDescriptor.label.zh, '提示词选择')
+  for (const locale of ['ja', 'de', 'es', 'fr', 'pt', 'ru']) {
+    assert.equal(typeof selectorDescriptor.label[locale], 'string', `selector label.${locale}`)
+    assert.ok(selectorDescriptor.label[locale].trim().length > 0, `selector label.${locale} nonblank`)
+  }
+  assert.equal(auxiliaryModel.tasks.get('prompt-title')[0], descriptor)
+  assert.equal(auxiliaryModel.tasks.get('prompt-extract')[0], selectorDescriptor)
   assert.equal(typeof handles.slot.resolve, 'function')
 
   // Paths and limits.
@@ -97,9 +113,17 @@ test('apply() binds the auxiliary prompt-title task with exact metadata, configu
   assert.equal(handles.limits.titleConcurrency, 1)
   assert.equal(handles.limits.maxPrompts, 7)
   assert.equal(handles.limits.maxBodyChars, 50000)
+  assert.equal(handles.limits.selectorTimeoutMs, 1234)
+  assert.equal(handles.limits.selectorMaxTokens, 64)
+  assert.equal(handles.limits.selectorMaxInputChars, 6000)
 
   // Handles returned for tests.
-  for (const key of ['store', 'titles', 'routes']) assert.equal(typeof handles[key], 'object', key)
+  for (const key of ['store', 'titles', 'routes', 'slot', 'selectorSlot', 'selector']) {
+    assert.equal(typeof handles[key], 'object', key)
+  }
+  assert.notEqual(handles.slot, handles.selectorSlot, 'each auxiliary task has its own slot handle')
+  assert.equal(typeof handles.selectorSlot.resolve, 'function')
+  assert.equal(typeof handles.selector.select, 'function')
   assert.equal(handles.store.filePath, handles.filePath)
   for (const method of ['load', 'list', 'get', 'save', 'updateBody', 'delete', 'setTitlePending', 'finalizeTitle']) {
     assert.equal(typeof handles.store[method], 'function', `store.${method}`)
@@ -121,11 +145,25 @@ test('apply() binds the auxiliary prompt-title task with exact metadata, configu
   const health = await httpJson(`${server.base}/plugins/dsh-prompt-library/health`)
   assert.equal(health.status, 200)
   assert.equal(health.json.ok, true)
-  assert.equal(health.json.version, '0.1.0')
+  assert.equal(health.json.version, '0.2.0')
   assert.equal(health.json.storage, 'ok')
   assert.equal(health.json.limits.maxPrompts, 7)
   assert.equal(health.json.titleTask.id, 'prompt-title')
   assert.equal(health.json.titleTask.settingsNs, 'auxiliary-model-prompt-title')
+  assert.deepEqual(health.json.selectionTask, {
+    id: 'prompt-extract',
+    settingsNs: 'auxiliary-model-prompt-extract',
+    defaultModel: 'auxiliary',
+    defaultEffort: 'lowest',
+  })
+
+  // The returned handles resolve through their own bound task.
+  const titleRoute = await handles.slot.resolve()
+  assert.equal(titleRoute.route.model, 'stub-model')
+  assert.equal(captured.selected.at(-1), 'prompt-title')
+  const selectorRoute = await handles.selectorSlot.resolve()
+  assert.equal(selectorRoute.route.model, 'stub-model')
+  assert.equal(captured.selected.at(-1), 'prompt-extract')
 
   // Dispose through the registered effects: title queue stops and webServer unregisters.
   for (const dispose of disposers) dispose()
@@ -182,6 +220,9 @@ test('apply() resolves a separate store instance per call and uses defaults when
   assert.equal(first.filePath, join(home, 'dsh-prompt-library', 'prompts.v1.json'))
   assert.equal(first.limits.maxPrompts, 500)
   assert.equal(first.limits.titleTimeoutMs, 15000)
+  assert.equal(first.limits.selectorTimeoutMs, 4000)
+  assert.equal(first.limits.selectorMaxTokens, 64)
+  assert.equal(first.limits.selectorMaxInputChars, 6000)
   const saved = await first.store.save({ body: 'One plugin instance writes', source: null })
   assert.equal(saved.created, true)
   // A second plugin instance applied after the write loads the same on-disk record.

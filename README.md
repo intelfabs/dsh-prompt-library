@@ -1,24 +1,38 @@
 # dsh-prompt-library
 
 **A small, charming Prompt Library for DeepSeek Harness.** Tap the sparkle
-bookmark beside any finished reply, and the reply lands in a searchable
-right-sidebar library. The name is handled by a DSH auxiliary-model task —
-the user never types, edits, or generates a title by hand.
+bookmark beside any finished reply, and a reusable prompt lands in a
+searchable library reachable from the right sidebar or a compact **Prompts**
+button in the composer. You can also add a prompt body manually. The name is
+handled automatically by a DSH auxiliary-model task — the user never types,
+edits, or generates a title by hand.
 
 Targets **DeepSeek Harness 0.4.x** only.
 
 ## What it does
 
-- **One-click save.** Every finalized assistant reply with text gets a small
-  bookmark-and-sparkle action beside copy, feedback, and branch. One click
-  saves it immediately; there is no modal, form, or title field. The button
-  morphs into a check/filled bookmark and shows a short toast. Clicking again
-  never creates a duplicate.
-- **The reply decides the content.** For a reply action the browser sends
-  only `(sessionId, messageId)`. The host resolves the finalized Markdown
-  from DSH's session persistence. If the entire reply is a single fenced
-  block, the inner content is stored instead of the fence.
-- **Prompt fence pills (stretch, included).** Finalized ` ```prompt ` blocks
+- **One-click save with honest extraction.** Every finalized assistant reply
+  with text gets a small bookmark-and-sparkle action beside copy, feedback,
+  and branch. One click saves immediately; there is no chooser dialog, form,
+  or title field. The button morphs into a check/filled bookmark and shows a
+  short toast. That toast distinguishes **a prompt was saved** from **the full
+  reply was saved** so nothing is silently lost.
+- **Deterministic extraction, optional selection.** For a reply action the
+  browser sends only `(sessionId, messageId)`. The host resolves the finalized
+  Markdown from DSH's session persistence and deterministically extracts:
+  - an entire reply that is one fenced block (existing behavior, any fence);
+  - the unique explicit `` ```prompt `` fence, even amid surrounding prose;
+  - the unique clearly prompt-labelled section (for example `Prompt:`,
+    `**Prompt:**`, `## Prompt`, plus localized labels).
+  Multiple explicit prompts or ambiguous prompt-cued candidates are resolved
+  by a **separate** auxiliary task named **Prompt selection** (task id
+  `prompt-extract`). That model receives candidate ids and bounded candidate
+  text and may return only one listed id or `whole`. The parser is strict, so
+  model-written replacement text is never accepted. If there is no clear
+  candidate, no model is available, or selection fails, times out, or returns
+  anything invalid, the **whole reply** is saved. Clicking the sparkle still
+  always saves something usable.
+- **Prompt fence pills (stretch, included).** Finalized `` ```prompt `` blocks
   in a reply get the same sparkle pill. Saving from a pill sends that block's
   validated text, and only the block is stored. While a fence is streaming,
   the pill is not offered.
@@ -42,18 +56,49 @@ Targets **DeepSeek Harness 0.4.x** only.
   **Settings → Models**, use the primary model, or pin an exact
   provider/model and reasoning effort. There is no custom model picker.
 
+  The selector is declared the same way as a second task:
+
+  ```js
+  AuxiliaryModel.bindSlot(ctx, {
+    id: 'prompt-extract',
+    defaultModel: 'auxiliary',
+    defaultEffort: 'lowest',
+    label: { en: 'Prompt selection', zh: '提示词选择' },
+  })
+  ```
+
+  with preference row `auxiliary-model-prompt-extract`. It only runs for
+  ambiguous candidates; every non-success outcome falls back to saving the
+  whole reply.
+
   The title call mirrors DSH's session-title LLM policy:
   `slot.resolve(...)` → `ctx.llm.prepareCall(...)` → streamed response via
   `BlockAssembler`, with `purpose: "prompt-title"`, a 15-second timeout, a
-  128-token cap, prompt-language title instructions, and a 60-character
-  sanitized limit. Failures/timeouts never lose or block the prompt: it
-  settles to a deterministic fallback title and can be retried with the
-  **Regenerate title** button (never an input).
-- **Prompt Library tab.** A new right-sidebar tab type, **Prompt Library**
+  128-token cap, an explicit target language derived from the stored body
+  (ignoring code, commands, URLs, and UI locale), and a 60-character
+  sanitized limit. If the model returns a confidently wrong language, the job
+  retries once with the same target and then falls back to the deterministic
+  body-derived title. Failures/timeouts never lose or block the prompt; a
+  fallback title can be retried with the **Regenerate title** button (never
+  an input).
+- **Manual add.** The header and empty state offer **Add prompt**. It opens an
+  inline body-only form with validation and Save/Cancel. There is no title
+  field: the body is stored with `source: null` and titled automatically.
+  Duplicate, over-limit, and other errors keep the draft so nothing is lost.
+- **Prompt Library tab.** A right-sidebar tab type, **Prompt Library**
   (`prompt-library`), lists prompts newest first with search across title,
   body, and source session. Pending titles show an animated **Naming…**
   placeholder; settled titles show the generated or fallback title, a snippet,
-  timestamp, and source session.
+  timestamp, and source session. The same library panel handles Add, edit,
+  regenerate, and delete.
+- **Quick-open from the composer.** A compact **Prompts** button with the live
+  prompt count sits in the composer's right tool row. It opens a searchable
+  library dialog/sheet rendered through a document portal (matching
+  `dsh-scheduled-message`'s slot + portal pattern) backed by the same shared
+  library component and store. It supports Add and every card action.
+  Inserting targets the current session's composer and closes the dialog on
+  success. Escape, backdrop click, and Close dismiss it and return focus to
+  the trigger.
 - **Insert without sending.** Click a card or press Enter on it to insert the
   body into the current composer at the retained caret. It never submits the
   message. If the composer isn't reachable, the body is copied to the
@@ -79,14 +124,14 @@ Targets **DeepSeek Harness 0.4.x** only.
 ### CLI
 
 ```sh
-dsh plugin --profile <name> add ./dsh-prompt-library-0.1.0.tgz
+dsh plugin --profile <name> add ./dsh-prompt-library-0.2.0.tgz
 ```
 
 For example, from the folder containing this package:
 
 ```sh
 npm pack
-dsh plugin --profile web add ./dsh-prompt-library-0.1.0.tgz
+dsh plugin --profile web add ./dsh-prompt-library-0.2.0.tgz
 ```
 
 After installation, reload the page. If DSH reports `restart-required`,
@@ -107,8 +152,9 @@ intend to clear the library.
 | Action | How |
 | --- | --- |
 | Save a reply | Click the sparkle bookmark in the finalized reply's action row. One click saves immediately. |
-| Save one block | In a finalized ` ```prompt ` block, click its pill. The block's text is saved, not the whole reply. |
-| Open the library | Use the right sidebar add control or the guide and choose **Prompt Library**. |
+| Save one block | In a finalized `` ```prompt `` block, click its pill. The block's text is saved, not the whole reply. |
+| Open the library | Click the compact **Prompts** button in the composer, or use the right sidebar add control/guide and choose **Prompt Library**. |
+| Add a prompt | Choose **Add prompt** in the library header or empty state, type the body, then Save. No title is entered. |
 | Search | Type in the search box, or press `/` while the tab is visible. `Esc` clears. |
 | Insert into the composer | Click a prompt card's main area or press Enter on it. The body lands at the caret in the current composer and is **not** sent. |
 | Copy when no composer | Click the card anyway. If the current composer cannot be reached, the body is copied to the clipboard and the tab says so. |
@@ -127,12 +173,17 @@ titles**). The preference row id is `auxiliary-model-prompt-title`, inserted
 by this bundle's `cordis.patch.yml` with name
 `@deepseek-ai/dsh-auxiliary-model/slot`.
 
-Choosing **Use primary model** on this task makes title resolution ask for a
-conversation primary model. Background title jobs have no conversation
-attached, so that override resolves to the deterministic fallback unless the
-shared automatic candidate is available. For generated titles, keep the task
-following the shared auxiliary selection (the default) or pin an explicit
-provider/model.
+The second task, **Prompt selection**, has preference row id
+`auxiliary-model-prompt-extract` and its own row on the same settings page.
+It only chooses between already-extracted candidates (or `whole`); if it is
+unavailable or fails, the full reply is saved without blocking the click.
+
+Choosing **Use primary model** on either task makes resolution ask for a
+conversation primary model. Background title and selection jobs have no
+conversation attached, so that override resolves to the deterministic fallback
+(or whole-reply fallback for selection) unless the shared automatic candidate
+is available. For generated titles/selection, keep the task following the
+shared auxiliary selection (the default) or pin an explicit provider/model.
 
 ### States
 
@@ -145,6 +196,10 @@ provider/model.
 Editing the body requeues naming. Restarting DSH resumes every prompt left in
 `pending`. Title sanitization strips terminal/directional controls, Markdown
 wrappers, and leading labels, then enforces the 60-character limit.
+The title target language is inferred from the stored body alone (extracted
+prompts, blocks, edits, and manual adds all use the same path). A confidently
+wrong-language title is retried once; a second confident mismatch settles the
+body-derived fallback title with a bounded language-mismatch diagnostic.
 
 ## Storage, limits, and trust
 
@@ -153,19 +208,26 @@ wrappers, and leading labels, then enforces the 60-character limit.
   `title`, `titleState`, timestamps, and bounded source metadata.
 - Default limits: **500** prompts, **50,000** characters per body, **60**
   characters per title, **131,072** byte requests, 15 s title timeout, 2
-  concurrent title jobs.
+  concurrent title jobs, 4 s selector timeout, 64 selector tokens, and 6,000
+  selector input characters. Selector limits are internal host config and do
+  not change the public health limits.
 - All route JSON is served same-origin on the host's existing `webServer`
   under `/plugins/dsh-prompt-library`; there is no second listener and no
   external network request from the plugin. The only model traffic is through
   DSH's configured auxiliary-model route.
+- Manual prompts use `POST /prompts {"body":"..."}` and are stored with
+  `source: null`. Message saves return a non-persisted `savedAs` indication
+  (`"prompt"` or `"full-reply"`); neither it nor any new field is written to
+  the record. The `prompts.v1.json` envelope version and record schema are
+  unchanged from 0.1.0, so existing stores and older readers remain valid.
 - A corrupt/unreadable store is reported as `store-corrupt` (HTTP 409) and is
   never overwritten automatically. Repair or move the file by hand to reset.
 - The plugin has no runtime dependency beyond two optional DSH peer packages
   used for the auxiliary slot and LLM stream assembly. Everything else is
   Node built-ins and plain JS.
 
-Detailed internal API, DSH compatibility, and verification records are kept
-locally and are not part of this repository.
+Detailed internal API and verification records are in `docs/` (the API
+contract and verification report ship with the package).
 
 ## Compatibility
 

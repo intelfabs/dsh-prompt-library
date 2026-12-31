@@ -2,18 +2,20 @@
 /**
  * dsh-prompt-library — browser half.
  *
- * Plain-JS module-loader bundle (no JSX, no build step, only `require('react')`).
+ * Plain-JS module-loader bundle (no JSX, no build step, `react` + `react-dom`).
  * Registers:
  *  - a one-click sparkle bookmark action in `conversation.chat.assistant-actions`
  *  - a `prompt` fence layer in `conversation.chat.markdown.fence`
  *  - a Prompt Library tab type + body in the right sidebar
- * All three share one client store that talks to the host's same-origin routes
+ *  - a compact Prompts launcher + quick-open dialog in `conversation.input.right`
+ * All of them share one client store that talks to the host's same-origin routes
  * under `/plugins/dsh-prompt-library`.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-prompt-library',
   factory(require) {
     const React = require('react')
+    const ReactDOM = require('react-dom')
     const h = React.createElement
     const { useCallback, useEffect, useMemo, useRef, useState } = React
 
@@ -26,6 +28,7 @@ window.__ModuleLoader__.load({
     const SLOT_ACTION = 'conversation.chat.assistant-actions'
     const SLOT_FENCE = 'conversation.chat.markdown.fence'
     const SLOT_TAB = 'sidebar.right.pane.tab'
+    const SLOT_LAUNCHER = 'conversation.input.right'
     const STORE_CORRUPT = 'store-corrupt'
     const DEFAULT_LIMITS = { maxPrompts: 500, maxBodyChars: 50000, maxTitleChars: 60 }
     const POLL_INTERVAL_MS = 1000
@@ -42,6 +45,8 @@ window.__ModuleLoader__.load({
       'save.saved': 'Saved to Prompt Library',
       'save.saving': 'Saving…',
       'save.savedToast': 'Saved to Prompt Library',
+      'save.savedPromptToast': 'Saved prompt to Prompt Library',
+      'save.savedFullReplyToast': 'Saved full reply to Prompt Library',
       'save.fenceTooltip': 'Save this prompt to Prompt Library',
       'save.fenceSaved': 'Prompt saved',
       'save.failed': 'Could not save this prompt',
@@ -59,7 +64,7 @@ window.__ModuleLoader__.load({
       'tabUi.refresh': 'Refresh prompt library',
       'tabUi.loading': 'Loading prompts…',
       'tabUi.emptyTitle': 'Your Prompt Library is waiting for a spark',
-      'tabUi.emptyBody': 'Tap the little sparkle beside any finished reply and it lands here with a name of its own. No forms, no title typing.',
+      'tabUi.emptyBody': 'Tap the little sparkle beside any finished reply, or add a prompt of your own. No title typing.',
       'tabUi.emptyHint': 'Saved replies stay on this computer, even if you uninstall the plugin.',
       'tabUi.noResults': 'No prompts match “{query}”.',
       'tabUi.clearSearch': 'Clear search',
@@ -104,6 +109,18 @@ window.__ModuleLoader__.load({
       'tabUi.notFound': 'This prompt no longer exists.',
       'tabUi.sourceBlock': 'Prompt block',
       'tabUi.sourceMessage': 'Reply',
+      'tabUi.addPrompt': 'Add prompt',
+      'tabUi.addTitle': 'Add a prompt',
+      'tabUi.addBody': 'Prompt body',
+      'tabUi.addPlaceholder': 'Write a reusable prompt…',
+      'tabUi.addSave': 'Save',
+      'tabUi.adding': 'Saving…',
+      'tabUi.added': 'Prompt added to the library',
+      'dialog.title': 'Prompt Library',
+      'dialog.close': 'Close Prompt Library',
+      'launcher.label': 'Prompts',
+      'launcher.ariaLabel': 'Prompts ({count} saved)',
+      'launcher.tooltip': 'Open Prompt Library',
     }
 
     const zh = {
@@ -113,6 +130,8 @@ window.__ModuleLoader__.load({
       'save.saved': '已保存到提示词库',
       'save.saving': '保存中…',
       'save.savedToast': '已保存到提示词库',
+      'save.savedPromptToast': '已保存提示词到提示词库',
+      'save.savedFullReplyToast': '已将完整回复保存到提示词库',
       'save.fenceTooltip': '将此提示词保存到提示词库',
       'save.fenceSaved': '提示词已保存',
       'save.failed': '无法保存此提示词',
@@ -130,7 +149,7 @@ window.__ModuleLoader__.load({
       'tabUi.refresh': '刷新提示词库',
       'tabUi.loading': '正在加载提示词…',
       'tabUi.emptyTitle': '提示词库正等着第一颗小星光',
-      'tabUi.emptyBody': '点击任意已完成回复旁的小星光，它就会带着自己的名字落在这里。无需表单，也无需输入标题。',
+      'tabUi.emptyBody': '点击任意已完成回复旁的小星光，或自己添加一条提示词。无需输入标题。',
       'tabUi.emptyHint': '保存的回复留在这台电脑上，卸载插件也不会丢失。',
       'tabUi.noResults': '没有匹配“{query}”的提示词。',
       'tabUi.clearSearch': '清除搜索',
@@ -175,6 +194,18 @@ window.__ModuleLoader__.load({
       'tabUi.notFound': '这条提示词已不存在。',
       'tabUi.sourceBlock': '提示词代码块',
       'tabUi.sourceMessage': '回复',
+      'tabUi.addPrompt': '添加提示词',
+      'tabUi.addTitle': '添加提示词',
+      'tabUi.addBody': '提示词正文',
+      'tabUi.addPlaceholder': '写一条可复用的提示词…',
+      'tabUi.addSave': '保存',
+      'tabUi.adding': '保存中…',
+      'tabUi.added': '提示词已添加到词库',
+      'dialog.title': '提示词库',
+      'dialog.close': '关闭提示词库',
+      'launcher.label': '提示词',
+      'launcher.ariaLabel': '提示词（已保存 {count} 条）',
+      'launcher.tooltip': '打开提示词库',
     }
 
     function interpolate(template, params) {
@@ -333,6 +364,9 @@ window.__ModuleLoader__.load({
             block: { lang: input.lang, code: input.code },
           })
         },
+        add: function add(body) {
+          return request('POST', 'prompts', { body })
+        },
         update: function update(id, body) {
           return request('PATCH', 'prompts/' + encodeURIComponent(id), { body })
         },
@@ -420,6 +454,21 @@ window.__ModuleLoader__.load({
 
     function blockKey(sessionId, normalizedCode) {
       return 'b:' + String(sessionId === undefined || sessionId === null ? '' : sessionId) + ':' + normalizeNewlines(normalizedCode)
+    }
+
+    function addKey(normalizedBody) {
+      return 'add:' + normalizeNewlines(normalizedBody)
+    }
+
+    function normalizeSavedAs(value, fallback) {
+      return value === 'prompt' || value === 'full-reply' ? value : fallback
+    }
+
+    function withoutSavedAs(prompt) {
+      if (!prompt || typeof prompt !== 'object' || !Object.prototype.hasOwnProperty.call(prompt, 'savedAs')) return prompt
+      const record = { ...prompt }
+      delete record.savedAs
+      return record
     }
 
     /* ----------------------------------------------------------------- store -- */
@@ -529,7 +578,7 @@ window.__ModuleLoader__.load({
         loadPromise = (async function runLoad() {
           try {
             const payload = await api.list()
-            const prompts = sortPrompts(payload && Array.isArray(payload.prompts) ? payload.prompts : [])
+            const prompts = sortPrompts((payload && Array.isArray(payload.prompts) ? payload.prompts : []).map(withoutSavedAs))
             state = {
               ...state,
               status: 'ready',
@@ -617,7 +666,7 @@ window.__ModuleLoader__.load({
       }
 
       function applyPrompt(prompt) {
-        const next = upsertPrompt(state.prompts, prompt)
+        const next = upsertPrompt(state.prompts, withoutSavedAs(prompt))
         state = { ...state, prompts: next, count: next.length }
         return next
       }
@@ -626,16 +675,30 @@ window.__ModuleLoader__.load({
         const existing = findSavedMessage(state.prompts, sessionId, messageId)
         if (existing) {
           reconcilePolling()
-          return Promise.resolve({ ok: true, prompt: existing, created: false, deduped: true, alreadySaved: true })
+          return Promise.resolve({
+            ok: true,
+            prompt: withoutSavedAs(existing),
+            created: false,
+            deduped: true,
+            alreadySaved: true,
+            savedAs: 'full-reply',
+          })
         }
         const key = messageKey(sessionId, messageId)
         return trackOp(key, function run() {
           return api.createMessage({ sessionId, messageId })
         }, function onSaved(payload) {
-          const prompt = payload && payload.prompt
-          if (!isPromptLike(prompt)) throw badResponseError()
+          const raw = payload && payload.prompt
+          if (!isPromptLike(raw)) throw badResponseError()
+          const prompt = withoutSavedAs(raw)
           applyPrompt(prompt)
-          return { ok: true, prompt, created: payload.created === true, deduped: payload.deduped === true }
+          return {
+            ok: true,
+            prompt,
+            created: payload.created === true,
+            deduped: payload.deduped === true,
+            savedAs: normalizeSavedAs(payload.savedAs, 'full-reply'),
+          }
         })
       }
 
@@ -644,17 +707,52 @@ window.__ModuleLoader__.load({
         const existing = findSavedBlock(state.prompts, sessionId, normalized)
         if (existing) {
           reconcilePolling()
-          return Promise.resolve({ ok: true, prompt: existing, created: false, deduped: true, alreadySaved: true })
+          return Promise.resolve({
+            ok: true,
+            prompt: withoutSavedAs(existing),
+            created: false,
+            deduped: true,
+            alreadySaved: true,
+            savedAs: 'prompt',
+          })
         }
         const key = blockKey(sessionId, normalized)
         const blockLang = typeof lang === 'string' && lang.trim() !== '' ? lang : 'prompt'
         return trackOp(key, function run() {
           return api.createBlock({ sessionId, lang: blockLang, code: typeof code === 'string' ? code : '' })
         }, function onSaved(payload) {
-          const prompt = payload && payload.prompt
-          if (!isPromptLike(prompt)) throw badResponseError()
+          const raw = payload && payload.prompt
+          if (!isPromptLike(raw)) throw badResponseError()
+          const prompt = withoutSavedAs(raw)
           applyPrompt(prompt)
-          return { ok: true, prompt, created: payload.created === true, deduped: payload.deduped === true }
+          return {
+            ok: true,
+            prompt,
+            created: payload.created === true,
+            deduped: payload.deduped === true,
+            savedAs: normalizeSavedAs(payload.savedAs, 'prompt'),
+          }
+        })
+      }
+
+      function addPrompt(body) {
+        const rawBody = typeof body === 'string' ? body : (body === undefined || body === null ? '' : String(body))
+        const normalized = normalizeNewlines(rawBody)
+        const key = addKey(normalized)
+        return trackOp(key, function run() {
+          return api.add(rawBody)
+        }, function onSaved(payload) {
+          const raw = payload && payload.prompt
+          if (!isPromptLike(raw)) throw badResponseError()
+          const prompt = withoutSavedAs(raw)
+          applyPrompt(prompt)
+          return {
+            ok: true,
+            prompt,
+            created: payload.created === true,
+            deduped: payload.deduped === true,
+            savedAs: 'prompt',
+          }
         })
       }
 
@@ -662,8 +760,9 @@ window.__ModuleLoader__.load({
         return trackOp('edit:' + id, function run() {
           return api.update(id, body)
         }, function onSaved(payload) {
-          const prompt = payload && payload.prompt
-          if (!isPromptLike(prompt)) throw badResponseError()
+          const raw = payload && payload.prompt
+          if (!isPromptLike(raw)) throw badResponseError()
+          const prompt = withoutSavedAs(raw)
           applyPrompt(prompt)
           return prompt
         })
@@ -673,8 +772,9 @@ window.__ModuleLoader__.load({
         return trackOp('title:' + id, function run() {
           return api.regenerate(id)
         }, function onSaved(payload) {
-          const prompt = payload && payload.prompt
-          if (!isPromptLike(prompt)) throw badResponseError()
+          const raw = payload && payload.prompt
+          if (!isPromptLike(raw)) throw badResponseError()
+          const prompt = withoutSavedAs(raw)
           applyPrompt(prompt)
           return prompt
         })
@@ -704,6 +804,7 @@ window.__ModuleLoader__.load({
         refresh,
         saveMessage,
         saveBlock,
+        addPrompt,
         editPrompt,
         regenerateTitle,
         deletePrompt,
@@ -923,6 +1024,7 @@ window.__ModuleLoader__.load({
       const state = useStoreState(store)
       const [busyLocal, setBusyLocal] = useState(false)
       const [toast, setToast] = useState(null)
+      const [savedAs, setSavedAs] = useState(null)
       const toastTimer = useRef(null)
 
       useEffect(function toastCleanup() {
@@ -943,11 +1045,11 @@ window.__ModuleLoader__.load({
       const pendingKeys = state && state.pendingKeys ? state.pendingKeys : null
       const busy = busyLocal || Boolean(pendingKeys && pendingKeys[key])
 
-      const showToast = useCallback(function showToast(text, kind) {
+      const showToast = useCallback(function showToast(text, kind, savedAsValue) {
         if (toastTimer.current !== null) {
           try { clearTimeout(toastTimer.current) } catch { /* ignore */ }
         }
-        setToast({ text, kind })
+        setToast({ text, kind, savedAs: savedAsValue || null })
         const timer = unrefTimer(setTimeout(function clearToast() {
           toastTimer.current = null
           setToast(null)
@@ -966,8 +1068,10 @@ window.__ModuleLoader__.load({
         setBusyLocal(true)
         void (async function runSave() {
           try {
-            await store.saveMessage(sessionId, messageId)
-            showToast(t('save.savedToast'), 'success')
+            const result = await store.saveMessage(sessionId, messageId)
+            const kind = result && result.savedAs === 'prompt' ? 'prompt' : 'full-reply'
+            setSavedAs(kind)
+            showToast(t(kind === 'prompt' ? 'save.savedPromptToast' : 'save.savedFullReplyToast'), 'success', kind)
           } catch (error) {
             showToast(saveErrorText(error, t), 'error')
           } finally {
@@ -983,6 +1087,7 @@ window.__ModuleLoader__.load({
           className: 'pl-action' + (saved ? ' is-saved' : '') + (busy ? ' is-busy' : ''),
           'data-pl-save-button': '1',
           'data-pl-saved': saved ? '1' : '0',
+          'data-pl-saved-as': savedAs || undefined,
           'data-pl-busy': busy ? '1' : '0',
           'data-pl-message-id': String(messageId === undefined || messageId === null ? '' : messageId),
           'aria-label': label,
@@ -999,6 +1104,7 @@ window.__ModuleLoader__.load({
               'aria-live': toast.kind === 'error' ? 'assertive' : 'polite',
               'data-pl-toast': '1',
               'data-pl-toast-kind': toast.kind || 'info',
+              'data-pl-saved-as': toast.savedAs || undefined,
               title: toast.text,
             }, toast.text)
           : null)
@@ -1149,24 +1255,40 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'pl-meta' }, timeEl, sourceEl, kindEl)
     }
 
-    /* --------------------------------------------------------------- tab body -- */
+    /* ----------------------------------------------------------- shared panel -- */
 
-    function PromptLibraryTab(props) {
+    function PromptLibraryPanel(props) {
       const t = typeof props.t === 'function' ? props.t : defaultT
       const store = props.store || getSharedStore()
       const sessionId = props.sessionId
-      const visible = readTabVisible(props.useTabInfo)
+      const variant = props.variant === 'dialog' ? 'dialog' : 'tab'
+      const visible = props.visible !== undefined ? props.visible === true : true
+      const onInserted = typeof props.onInserted === 'function' ? props.onInserted : null
       const state = useStoreState(store)
 
       const [query, setQuery] = useState('')
+      const [adding, setAdding] = useState(false)
+      const [addDraft, setAddDraft] = useState('')
+      const [addError, setAddError] = useState(null)
+      const [savingAdd, setSavingAdd] = useState(false)
       const [editingId, setEditingId] = useState(null)
       const [draft, setDraft] = useState('')
       const [editError, setEditError] = useState(null)
       const [savingEdit, setSavingEdit] = useState(false)
       const [confirmId, setConfirmId] = useState(null)
       const [status, setStatus] = useState(null)
-      const searchRef = useRef(null)
+      const ownSearchRef = useRef(null)
+      const searchRef = props.searchRef || ownSearchRef
+      const addBodyRef = useRef(null)
       const statusTimer = useRef(null)
+
+      const focusSearchIfDialog = useCallback(function focusSearchIfDialog() {
+        if (variant !== 'dialog') return
+        const node = searchRef.current
+        if (node && typeof node.focus === 'function') {
+          try { node.focus() } catch { /* focus is best effort */ }
+        }
+      }, [variant, searchRef])
 
       const prompts = state && Array.isArray(state.prompts) ? state.prompts : []
       const limits = state && state.limits && typeof state.limits === 'object' ? state.limits : DEFAULT_LIMITS
@@ -1181,6 +1303,8 @@ window.__ModuleLoader__.load({
       }, [prompts, query])
       const total = prompts.length
       const countText = trimmedQuery !== '' ? String(filtered.length) + ' / ' + String(total) : String(total)
+      const addChars = countChars(addDraft)
+      const addOverLimit = addChars > maxBodyChars
 
       useEffect(function statusCleanup() {
         return function cleanup() {
@@ -1190,6 +1314,14 @@ window.__ModuleLoader__.load({
           }
         }
       }, [])
+
+      useEffect(function focusAddBody() {
+        if (!adding) return
+        const node = addBodyRef.current
+        if (node && typeof node.focus === 'function') {
+          try { node.focus() } catch { /* focus is best effort */ }
+        }
+      }, [adding])
 
       const showStatus = useCallback(function showStatus(text, tone) {
         if (statusTimer.current !== null) {
@@ -1272,12 +1404,66 @@ window.__ModuleLoader__.load({
 
       const onSearchKeyDown = useCallback(function onSearchKeyDown(event) {
         if (!event || event.key !== 'Escape') return
+        if (query === '') return
         if (typeof event.preventDefault === 'function') event.preventDefault()
         if (typeof event.stopPropagation === 'function') event.stopPropagation()
         setQuery('')
         const target = event.currentTarget || event.target
         if (target && typeof target.blur === 'function') target.blur()
-      }, [])
+      }, [query])
+
+      const beginAdd = useCallback(function beginAdd() {
+        if (corrupt || adding) return
+        if (editingId !== null) {
+          setEditingId(null)
+          setDraft('')
+          setEditError(null)
+          setSavingEdit(false)
+        }
+        setConfirmId(null)
+        setAdding(true)
+        setAddError(null)
+        setSavingAdd(false)
+      }, [corrupt, adding, editingId])
+
+      const cancelAdd = useCallback(function cancelAdd() {
+        if (savingAdd) return
+        setAdding(false)
+        setAddDraft('')
+        setAddError(null)
+        setSavingAdd(false)
+        focusSearchIfDialog()
+      }, [savingAdd, focusSearchIfDialog])
+
+      const saveAdd = useCallback(function saveAdd() {
+        if (savingAdd || corrupt) return
+        const value = addDraft
+        const chars = countChars(value)
+        if (value.trim() === '') {
+          setAddError(t('tabUi.blank'))
+          return
+        }
+        if (chars > maxBodyChars) {
+          setAddError(t('tabUi.tooLong', { count: chars, max: maxBodyChars }))
+          return
+        }
+        setSavingAdd(true)
+        setAddError(null)
+        void (async function runAdd() {
+          try {
+            await store.addPrompt(value)
+            setSavingAdd(false)
+            setAdding(false)
+            setAddDraft('')
+            setAddError(null)
+            showStatus(t('tabUi.added'))
+            focusSearchIfDialog()
+          } catch (error) {
+            setSavingAdd(false)
+            setAddError(actionErrorText(error, t, 'tabUi.saveFailed', { count: chars, max: maxBodyChars }))
+          }
+        })()
+      }, [savingAdd, corrupt, addDraft, maxBodyChars, store, t, showStatus, focusSearchIfDialog])
 
       const beginEdit = useCallback(function beginEdit(prompt) {
         if (corrupt) return
@@ -1293,7 +1479,8 @@ window.__ModuleLoader__.load({
         setDraft('')
         setEditError(null)
         setSavingEdit(false)
-      }, [])
+        focusSearchIfDialog()
+      }, [focusSearchIfDialog])
 
       const saveEdit = useCallback(function saveEdit(prompt) {
         if (savingEdit || corrupt) return
@@ -1357,11 +1544,12 @@ window.__ModuleLoader__.load({
             setConfirmId(function clear(current) { return current === prompt.id ? null : current })
             if (editingId === prompt.id) cancelEdit()
             showStatus(t('tabUi.deleted'))
+            focusSearchIfDialog()
           } catch (error) {
             showStatus(actionErrorText(error, t, 'tabUi.deleteFailed'), 'error')
           }
         })()
-      }, [corrupt, state, editingId, cancelEdit, store, t, showStatus])
+      }, [corrupt, state, editingId, cancelEdit, store, t, showStatus, focusSearchIfDialog])
 
       const insert = useCallback(function insert(prompt) {
         if (corrupt) return
@@ -1369,11 +1557,12 @@ window.__ModuleLoader__.load({
           const result = await insertPrompt(clientCtx, sessionId, prompt.body)
           if (result && result.ok) {
             showStatus(result.method === 'clipboard' ? t('tabUi.copied') : t('tabUi.inserted'), 'info')
+            if (onInserted) onInserted(result)
           } else {
             showStatus(result && result.error === 'clipboard' ? t('tabUi.copyFailed') : t('tabUi.insertFailed'), 'error')
           }
         })()
-      }, [corrupt, sessionId, t, showStatus])
+      }, [corrupt, sessionId, t, showStatus, onInserted])
 
       const onRootKeyDown = useCallback(function onRootKeyDown(event) {
         if (!event || event.key !== 'Escape') return
@@ -1381,14 +1570,21 @@ window.__ModuleLoader__.load({
           if (typeof event.preventDefault === 'function') event.preventDefault()
           if (typeof event.stopPropagation === 'function') event.stopPropagation()
           setConfirmId(null)
+          focusSearchIfDialog()
           return
         }
         if (editingId !== null) {
           if (typeof event.preventDefault === 'function') event.preventDefault()
           if (typeof event.stopPropagation === 'function') event.stopPropagation()
           cancelEdit()
+          return
         }
-      }, [confirmId, editingId, cancelEdit])
+        if (adding) {
+          if (typeof event.preventDefault === 'function') event.preventDefault()
+          if (typeof event.stopPropagation === 'function') event.stopPropagation()
+          if (!savingAdd) cancelAdd()
+        }
+      }, [confirmId, editingId, adding, savingAdd, cancelEdit, cancelAdd, focusSearchIfDialog])
 
       const onEditorKeyDown = useCallback(function onEditorKeyDown(event, prompt) {
         if (!event) return
@@ -1404,6 +1600,21 @@ window.__ModuleLoader__.load({
           saveEdit(prompt)
         }
       }, [cancelEdit, saveEdit])
+
+      const onAddBodyKeyDown = useCallback(function onAddBodyKeyDown(event) {
+        if (!event) return
+        if (event.key === 'Escape') {
+          if (typeof event.preventDefault === 'function') event.preventDefault()
+          if (typeof event.stopPropagation === 'function') event.stopPropagation()
+          if (!savingAdd) cancelAdd()
+          return
+        }
+        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+          if (typeof event.preventDefault === 'function') event.preventDefault()
+          if (typeof event.stopPropagation === 'function') event.stopPropagation()
+          saveAdd()
+        }
+      }, [savingAdd, cancelAdd, saveAdd])
 
       function renderCard(prompt) {
         const p = prompt
@@ -1564,6 +1775,7 @@ window.__ModuleLoader__.load({
                 onClick: function onCancel(event) {
                   if (event && typeof event.stopPropagation === 'function') event.stopPropagation()
                   setConfirmId(null)
+                  focusSearchIfDialog()
                 },
               }, t('tabUi.cancel')))
           : null
@@ -1593,7 +1805,14 @@ window.__ModuleLoader__.load({
           h('div', { className: 'pl-empty-art', 'aria-hidden': 'true' }, h(BookmarkSparkleIcon, { saved: false, size: 28 })),
           h('h3', { className: 'pl-empty-title' }, t('tabUi.emptyTitle')),
           h('p', { className: 'pl-empty-body' }, t('tabUi.emptyBody')),
-          h('p', { className: 'pl-empty-hint' }, t('tabUi.emptyHint')))
+          h('p', { className: 'pl-empty-hint' }, t('tabUi.emptyHint')),
+          h('button', {
+            type: 'button',
+            className: 'pl-btn is-primary pl-empty-add',
+            'data-pl-add-empty': '1',
+            disabled: corrupt || adding,
+            onClick: beginAdd,
+          }, t('tabUi.addPrompt')))
       } else if (filtered.length === 0) {
         content = h('div', { className: 'pl-state pl-noresults', 'data-pl-noresults': '1' },
           h('p', { className: 'pl-state-title' }, t('tabUi.noResults', { query: trimmedQuery })),
@@ -1602,22 +1821,91 @@ window.__ModuleLoader__.load({
         content = h('ul', { className: 'pl-list', role: 'list' }, filtered.map(renderCard))
       }
 
+      const addForm = adding
+        ? h('section', {
+            className: 'pl-add-form',
+            'data-pl-add-form': '1',
+            'aria-label': t('tabUi.addTitle'),
+          },
+            h('div', { className: 'pl-add-title' }, t('tabUi.addTitle')),
+            h('textarea', {
+              className: 'pl-textarea pl-add-textarea',
+              'data-pl-add-body': '1',
+              ref: addBodyRef,
+              value: addDraft,
+              rows: 4,
+              placeholder: t('tabUi.addPlaceholder'),
+              'aria-label': t('tabUi.addBody'),
+              spellCheck: false,
+              autoComplete: 'off',
+              disabled: savingAdd,
+              onChange: function onAddDraftChange(event) {
+                setAddDraft(event && event.target ? event.target.value : '')
+                if (addError) setAddError(null)
+              },
+              onKeyDown: onAddBodyKeyDown,
+            }),
+            h('div', { className: 'pl-add-bar' },
+              h('span', {
+                className: 'pl-char-count' + (addOverLimit ? ' is-over' : ''),
+                'data-pl-add-count': '1',
+              }, t('tabUi.charCount', { count: addChars, max: maxBodyChars })),
+              addError
+                ? h('span', {
+                    className: 'pl-inline-error',
+                    role: 'alert',
+                    'data-pl-add-error': '1',
+                  }, addError)
+                : null,
+              h('div', { className: 'pl-add-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'pl-btn is-quiet pl-add-cancel',
+                  'data-pl-add-cancel': '1',
+                  disabled: savingAdd,
+                  onClick: function onCancelAdd(event) {
+                    if (event && typeof event.stopPropagation === 'function') event.stopPropagation()
+                    cancelAdd()
+                  },
+                }, t('tabUi.cancel')),
+                h('button', {
+                  type: 'button',
+                  className: 'pl-btn is-primary pl-add-save',
+                  'data-pl-add-save': '1',
+                  disabled: savingAdd || corrupt,
+                  'aria-busy': savingAdd ? 'true' : undefined,
+                  onClick: function onSaveAdd(event) {
+                    if (event && typeof event.stopPropagation === 'function') event.stopPropagation()
+                    saveAdd()
+                  },
+                }, savingAdd ? t('tabUi.adding') : t('tabUi.addSave')))))
+        : null
+
       return h('div', {
-        className: 'pl-root',
+        className: 'pl-root' + (variant === 'dialog' ? ' pl-panel-dialog' : ''),
         'data-pl-tab': '1',
+        ...(variant === 'dialog' ? { 'data-pl-panel': 'dialog' } : {}),
         onKeyDown: onRootKeyDown,
       },
         h('header', { className: 'pl-head' },
           h('div', { className: 'pl-head-top' },
             h('div', { className: 'pl-brand' },
               h(SparkleGlyph, { className: 'pl-brand-sparkle', size: 15 }),
-              h('h2', { className: 'pl-heading' }, t('tab.title')),
-              h('span', {
-                className: 'pl-count',
-                'data-pl-count': '1',
-                'aria-label': t('tabUi.countLabel', { count: total }),
-                title: t('tabUi.countLabel', { count: total }),
-              }, countText)),
+              variant === 'tab' ? h('h2', { className: 'pl-heading' }, t('tab.title')) : null),
+            h('span', {
+              className: 'pl-count',
+              'data-pl-count': '1',
+              'aria-label': t('tabUi.countLabel', { count: total }),
+              title: t('tabUi.countLabel', { count: total }),
+            }, countText),
+            h('button', {
+              type: 'button',
+              className: 'pl-btn pl-btn-sm pl-add-btn',
+              'data-pl-add': '1',
+              'aria-expanded': adding ? 'true' : 'false',
+              disabled: corrupt || adding,
+              onClick: beginAdd,
+            }, t('tabUi.addPrompt')),
             h('button', {
               type: 'button',
               className: 'pl-icon-btn' + (refreshing ? ' is-refreshing' : ''),
@@ -1649,13 +1937,264 @@ window.__ModuleLoader__.load({
               storeError ? h('p', { className: 'pl-banner-detail' }, storeError) : null,
               h('button', { type: 'button', className: 'pl-btn', 'data-pl-retry': '1', onClick: onRefresh }, t('tabUi.retry')))
           : null,
-        h('div', { className: 'pl-body' }, content),
+        h('div', { className: 'pl-body' }, addForm, content),
         h('div', {
           className: 'pl-status' + (status && status.tone === 'error' ? ' is-error' : ''),
           role: 'status',
           'aria-live': 'polite',
           'data-pl-tab-status': '1',
         }, status ? status.text : ''))
+    }
+
+    function PromptLibraryTab(props) {
+      const visible = readTabVisible(props.useTabInfo)
+      return h(PromptLibraryPanel, { ...props, variant: 'tab', visible })
+    }
+
+    /* -------------------------------------------------------- quick-open dialog -- */
+
+    let dialogSeq = 0
+
+    function trapDialogTab(event, container, fallback) {
+      if (!event || event.key !== 'Tab') return
+      if (container && typeof container.querySelectorAll === 'function') {
+        let focusable = []
+        try {
+          focusable = Array.from(container.querySelectorAll(
+            'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+          )).filter(function usable(node) { return node && node.disabled !== true })
+        } catch { focusable = [] }
+        if (focusable.length > 0) {
+          const first = focusable[0]
+          const last = focusable[focusable.length - 1]
+          const active = typeof document !== 'undefined' && document ? document.activeElement : null
+          let inside = false
+          try {
+            inside = Boolean(active && typeof container.contains === 'function' && container.contains(active))
+          } catch { inside = false }
+          if (event.shiftKey) {
+            if (active === first || !inside) {
+              if (typeof event.preventDefault === 'function') event.preventDefault()
+              if (last && typeof last.focus === 'function') last.focus()
+            }
+          } else if (active === last || !inside) {
+            if (typeof event.preventDefault === 'function') event.preventDefault()
+            if (first && typeof first.focus === 'function') first.focus()
+          }
+          return
+        }
+      }
+      if (fallback && typeof fallback.focus === 'function') {
+        if (typeof event.preventDefault === 'function') event.preventDefault()
+        try { fallback.focus() } catch { /* focus is best effort */ }
+      }
+    }
+
+    function PromptLibraryDialog(props) {
+      const t = typeof props.t === 'function' ? props.t : defaultT
+      const store = props.store || getSharedStore()
+      const sessionId = props.sessionId
+      const onClose = typeof props.onClose === 'function' ? props.onClose : function noop() {}
+      const triggerRef = props.triggerRef || null
+      const suppressReturnFocusRef = props.suppressReturnFocusRef || null
+      const titleIdRef = useRef(null)
+      if (titleIdRef.current === null) {
+        dialogSeq += 1
+        titleIdRef.current = 'pl-dialog-title-' + String(dialogSeq)
+      }
+      const searchRef = useRef(null)
+      const dialogRef = useRef(null)
+
+      useEffect(function dialogFocusLifecycle() {
+        const search = searchRef.current
+        if (search && typeof search.focus === 'function') {
+          try { search.focus() } catch { /* focus is best effort */ }
+        }
+        return function restoreTriggerFocus() {
+          if (suppressReturnFocusRef && suppressReturnFocusRef.current) return
+          const trigger = triggerRef && triggerRef.current
+          if (trigger && typeof trigger.focus === 'function' && trigger.isConnected !== false) {
+            try { trigger.focus() } catch { /* focus is best effort */ }
+          }
+        }
+      }, [])
+
+      useEffect(function dialogDocumentKeys() {
+        if (typeof document === 'undefined' || !document || typeof document.addEventListener !== 'function') return undefined
+        const onDocumentKeyDown = function onDocumentKeyDown(event) {
+          if (!event || event.defaultPrevented) return
+          if (event.key === 'Escape') {
+            onClose()
+            return
+          }
+          if (event.key !== 'Tab') return
+          const container = dialogRef.current
+          const active = document.activeElement
+          if (container && typeof container.contains === 'function' && active && !container.contains(active)) {
+            if (typeof event.preventDefault === 'function') event.preventDefault()
+            const target = (searchRef.current && typeof searchRef.current.focus === 'function')
+              ? searchRef.current
+              : (typeof container.focus === 'function' ? container : null)
+            if (target) {
+              try { target.focus() } catch { /* focus is best effort */ }
+            }
+          }
+        }
+        document.addEventListener('keydown', onDocumentKeyDown)
+        return function cleanup() {
+          try {
+            if (typeof document.removeEventListener === 'function') document.removeEventListener('keydown', onDocumentKeyDown)
+          } catch { /* ignore */ }
+        }
+      }, [onClose])
+
+      const onKeyDown = useCallback(function onDialogKeyDown(event) {
+        if (!event) return
+        if (event.key === 'Escape') {
+          if (typeof event.preventDefault === 'function') event.preventDefault()
+          if (typeof event.stopPropagation === 'function') event.stopPropagation()
+          onClose()
+          return
+        }
+        if (event.key === 'Tab') {
+          const container = event.currentTarget && typeof event.currentTarget.querySelectorAll === 'function'
+            ? event.currentTarget
+            : dialogRef.current
+          trapDialogTab(event, container, searchRef.current)
+        }
+      }, [onClose])
+
+      const onBackdrop = useCallback(function onBackdropEvent(event) {
+        if (!event) return
+        const target = event.target
+        const current = event.currentTarget
+        if (target !== undefined && target !== null && target === current) {
+          onClose()
+          return
+        }
+        if (target && target.props && target.props['data-pl-dialog-backdrop'] === '1') {
+          onClose()
+          return
+        }
+        // DOM-less event fakes often omit target/currentTarget; a default click
+        // on the backdrop should still read as clicking the backdrop itself.
+        const isUnknownNode = function isUnknownNode(node) {
+          return !node || (typeof node === 'object'
+            && node.props === undefined
+            && typeof node.tagName !== 'string'
+            && typeof node.nodeType !== 'number'
+            && Object.keys(node).length === 0)
+        }
+        const currentUnknown = isUnknownNode(current)
+        const targetUnknown = isUnknownNode(target)
+        if (currentUnknown && targetUnknown) onClose()
+      }, [onClose])
+
+      const onInserted = useCallback(function onDialogInserted() {
+        if (suppressReturnFocusRef) suppressReturnFocusRef.current = true
+        onClose()
+      }, [suppressReturnFocusRef, onClose])
+
+      if (typeof document === 'undefined' || !document || !document.body) return null
+
+      const backdrop = h('div', {
+        className: 'pl-dialog-backdrop',
+        'data-pl-dialog-backdrop': '1',
+        onMouseDown: function onBackdropMouseDown(event) {
+          // Close on click, not mousedown, so the pointer-up/click cannot land
+          // on the page underneath after the dialog unmounts. Prevent the
+          // backdrop itself from stealing focus before that click.
+          if (event && event.target === event.currentTarget && typeof event.preventDefault === 'function') {
+            event.preventDefault()
+          }
+        },
+        onClick: onBackdrop,
+      },
+        h('div', {
+          className: 'pl-dialog',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-labelledby': titleIdRef.current,
+          'data-pl-dialog': '1',
+          ref: dialogRef,
+          tabIndex: -1,
+          onKeyDown,
+        },
+          h('header', { className: 'pl-dialog-head' },
+            h('h2', { id: titleIdRef.current, className: 'pl-dialog-title' }, t('dialog.title')),
+            h('button', {
+              type: 'button',
+              className: 'pl-icon-btn pl-dialog-close',
+              'data-pl-dialog-close': '1',
+              'aria-label': t('dialog.close'),
+              title: t('dialog.close'),
+              onClick: onClose,
+            }, h('span', { className: 'pl-close-glyph', 'aria-hidden': 'true' }, '×'))),
+          h(PromptLibraryPanel, {
+            t,
+            store,
+            sessionId,
+            variant: 'dialog',
+            visible: true,
+            searchRef,
+            onInserted,
+          })))
+
+      return ReactDOM.createPortal(backdrop, document.body)
+    }
+
+    function PromptLibraryLauncher(props) {
+      const t = typeof props.t === 'function' ? props.t : defaultT
+      const store = props.store || getSharedStore()
+      const sessionId = props.plSessionId !== undefined && props.plSessionId !== null
+        ? props.plSessionId
+        : (props.sessionId !== undefined && props.sessionId !== null
+          ? props.sessionId
+          : (props.session && props.session.sessionId))
+      const state = useStoreState(store)
+      const [open, setOpen] = useState(false)
+      const triggerRef = useRef(null)
+      const suppressReturnFocusRef = useRef(false)
+      const prompts = state && Array.isArray(state.prompts) ? state.prompts : []
+      const count = state && Number.isFinite(state.count) ? state.count : prompts.length
+
+      const openDialog = useCallback(function openDialog() {
+        suppressReturnFocusRef.current = false
+        setOpen(true)
+      }, [])
+      const closeDialog = useCallback(function closeDialog() {
+        setOpen(false)
+      }, [])
+
+      return h('span', { className: 'pl-launcher-wrap' },
+        h('button', {
+          type: 'button',
+          ref: triggerRef,
+          className: 'pl-launcher',
+          'data-pl-launcher': '1',
+          'aria-haspopup': 'dialog',
+          'aria-expanded': open ? 'true' : 'false',
+          'aria-label': t('launcher.ariaLabel', { count }),
+          title: t('launcher.tooltip'),
+          onClick: openDialog,
+        },
+          h(SparkleGlyph, { className: 'pl-launcher-glyph', size: 13 }),
+          h('span', { className: 'pl-launcher-label' }, t('launcher.label')),
+          h('span', {
+            className: 'pl-launcher-count',
+            'data-pl-launcher-count': '1',
+            'aria-hidden': 'true',
+          }, String(count))),
+        open
+          ? h(PromptLibraryDialog, {
+              t,
+              store,
+              sessionId,
+              triggerRef,
+              suppressReturnFocusRef,
+              onClose: closeDialog,
+            })
+          : null)
     }
 
     /* --------------------------------------------------------------- tab type -- */
@@ -1741,6 +2280,15 @@ window.__ModuleLoader__.load({
 .pl-char-count{margin-right:auto;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,inherit);font-variant-numeric:tabular-nums}
 .pl-char-count.is-over{color:var(--dsw-alias-state-error-primary,#e5484d)}
 .pl-inline-error{flex:1 1 100%;font-size:11.5px;line-height:16px;color:var(--dsw-alias-state-error-primary,#e5484d);overflow-wrap:anywhere}
+.pl-empty-add{margin-top:4px}
+.pl-add-btn{padding:3px 7px}
+.pl-add-form{flex:none;display:flex;flex-direction:column;gap:6px;margin:10px 10px 0;padding:9px 10px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,transparent));animation:pl-slide-in .16s ease-out}
+.pl-add-title{font-size:12px;font-weight:600;line-height:18px;color:var(--dsw-alias-label-primary,inherit)}
+.pl-add-textarea{min-height:76px}
+.pl-add-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.pl-add-bar .pl-char-count{margin-right:0}
+.pl-add-bar .pl-inline-error{flex:1 1 100%;order:3}
+.pl-add-actions{display:flex;align-items:center;gap:4px;margin-left:auto}
 .pl-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;min-height:100%;box-sizing:border-box;max-width:420px;margin:0 auto;padding:28px 22px;text-align:center}
 .pl-empty-art{display:flex;align-items:center;justify-content:center;width:52px;height:52px;margin-bottom:2px;border-radius:16px;background:color-mix(in srgb,var(--dsw-alias-interactive-bg-accent,#6384ff) 12%,transparent);color:var(--dsw-alias-label-accent,var(--dsw-alias-state-business-primary,#4d6bfe))}
 .pl-empty-title{margin:0;font-size:14px;font-weight:600;line-height:20px;color:var(--dsw-alias-label-primary,inherit)}
@@ -1791,6 +2339,21 @@ window.__ModuleLoader__.load({
 .pl-pill[aria-disabled="true"]{cursor:default}
 .pl-pill:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4d6bfe);outline-offset:2px}
 .pl-sparkle-glyph{display:block}
+.pl-launcher-wrap{display:inline-flex;align-items:center;flex:none;min-width:0}
+.pl-launcher{appearance:none;display:inline-flex;align-items:center;gap:4px;height:calc(28px + var(--dsh-content-font-delta,0px));padding:0 7px;border:1px solid transparent;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-secondary,inherit);font:inherit;font-size:calc(12px + var(--dsh-content-font-delta,0px));line-height:16px;white-space:nowrap;cursor:pointer;transition:background .14s ease,color .14s ease,border-color .14s ease}
+.pl-launcher:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));color:var(--dsw-alias-label-primary,inherit)}
+.pl-launcher:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4d6bfe);outline-offset:1px}
+.pl-launcher-glyph{display:block;flex:none;color:var(--dsw-alias-label-accent,var(--dsw-alias-state-business-primary,#4d6bfe))}
+.pl-launcher-label{display:inline}
+.pl-launcher-count{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));color:var(--dsw-alias-label-tertiary,inherit);font-size:10px;line-height:16px;font-variant-numeric:tabular-nums}
+.pl-dialog-backdrop{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(9,9,11,.45);animation:pl-fade-in .14s ease-out}
+.pl-dialog{display:flex;flex-direction:column;width:min(680px,100%);max-height:min(84vh,760px);min-height:0;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3));border-radius:var(--dsw-radius-lg,16px);background:var(--dsw-alias-bg-overlay,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,#fff)));color:var(--dsw-alias-label-primary,inherit);box-shadow:0 18px 48px rgba(0,0,0,.28);overflow:hidden;animation:pl-dialog-in .16s ease-out;outline:none}
+.pl-dialog-head{flex:none;display:flex;align-items:center;gap:8px;padding:10px 12px 8px 14px;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.16))}
+.pl-dialog-title{margin:0;flex:1 1 auto;min-width:0;font-size:14px;font-weight:600;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pl-dialog-close{font-size:18px;line-height:1}
+.pl-close-glyph{display:block;font-size:18px;line-height:18px}
+.pl-panel-dialog{flex:1 1 auto;height:auto;min-height:0}
+.pl-panel-dialog .pl-head{padding-top:8px}
 @keyframes pl-spin{to{transform:rotate(360deg)}}
 @keyframes pl-pulse{0%,100%{opacity:.45;transform:scale(.86)}50%{opacity:1;transform:scale(1)}}
 @keyframes pl-dot{0%,80%,100%{opacity:.25;transform:translateY(0)}40%{opacity:.95;transform:translateY(-2px)}}
@@ -1798,6 +2361,8 @@ window.__ModuleLoader__.load({
 @keyframes pl-pop{0%{transform:scale(.72)}55%{transform:scale(1.12)}100%{transform:scale(1)}}
 @keyframes pl-toast-in{from{opacity:0;transform:translateY(4px) scale(.96)}to{opacity:1;transform:translateY(0) scale(1)}}
 @keyframes pl-slide-in{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}
+@keyframes pl-fade-in{from{opacity:0}to{opacity:1}}
+@keyframes pl-dialog-in{from{opacity:0;transform:translateY(8px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
 @keyframes pl-shake{0%,100%{translate:0}25%{translate:-2px 0}75%{translate:2px 0}}
 @container (max-width:360px){
 .pl-head{padding:8px 8px 6px}
@@ -1808,8 +2373,15 @@ window.__ModuleLoader__.load({
 .pl-status{padding-left:8px;padding-right:8px}
 .pl-status:not(:empty){padding-left:8px;padding-right:8px}
 }
+@media (max-width:640px){
+.pl-dialog-backdrop{padding:0;align-items:flex-end}
+.pl-dialog{width:100%;max-height:92vh;border-radius:16px 16px 0 0;border-left:none;border-right:none;border-bottom:none;padding-bottom:env(safe-area-inset-bottom,0px)}
+.pl-dialog-head{padding:12px 10px 8px 14px}
+.pl-add-form{margin:8px 8px 0}
+.pl-empty-add,.pl-add-save,.pl-add-cancel,.pl-dialog-close,.pl-launcher{min-height:36px}
+}
 @media (prefers-reduced-motion:reduce){
-.pl-root *,.pl-action-wrap *{transition:none!important;animation:none!important;scroll-behavior:auto!important}
+.pl-root *,.pl-action-wrap *,.pl-launcher-wrap *,.pl-dialog-backdrop,.pl-dialog,.pl-dialog *{transition:none!important;animation:none!important;scroll-behavior:auto!important}
 .pl-action-toast,.pl-status:not(:empty),.pl-confirm,.pl-editor,.pl-fence-toast{animation:none!important;transform:none!important}
 .pl-sparkle,.pl-naming-sparkle,.pl-busy-dot,.pl-dots i,.pl-spinner,.pl-refresh-glyph{animation:none!important;transform:none!important}
 .pl-dots i{opacity:.6}
@@ -1882,6 +2454,16 @@ window.__ModuleLoader__.load({
         }, PromptLibraryTab)
       })
 
+      ctx.slots.inject(SLOT_LAUNCHER, function registerLauncher() {
+        return ctx.slots.register({
+          name: SLOT_LAUNCHER,
+          id: 'prompt-library-launcher',
+          order: 900,
+          locale: NS,
+          inject: function injectLauncher(sessionId) { return { plSessionId: sessionId } },
+        }, PromptLibraryLauncher)
+      })
+
       ctx.effect(function lifecycleEffect() {
         const store = getSharedStore()
         const hasWindow = typeof window !== 'undefined' && window && typeof window.addEventListener === 'function'
@@ -1915,7 +2497,7 @@ window.__ModuleLoader__.load({
     // DOM-free handles for offline tests; no runtime path reads them.
     api.__internals = {
       ID, KIND, NS, ROUTE,
-      SLOT_ACTION, SLOT_FENCE, SLOT_TAB,
+      SLOT_ACTION, SLOT_FENCE, SLOT_TAB, SLOT_LAUNCHER,
       DEFAULT_LIMITS, POLL_INTERVAL_MS, TOAST_MS, STATUS_MS, ERROR_STATUS_MS,
       en, zh,
       EN: en, ZH: zh,
@@ -1926,7 +2508,7 @@ window.__ModuleLoader__.load({
       sortPrompts, upsertPrompt, removePrompt,
       findSavedMessage, hasSavedMessage, findSavedBlock, hasSavedBlock,
       matchesQuery, filterPrompts,
-      messageKey, blockKey,
+      messageKey, blockKey, addKey, normalizeSavedAs, withoutSavedAs,
       interpolate, translateDict, makeT, defaultT,
       saveErrorText, actionErrorText,
       insertPrompt, copyToClipboard,
@@ -1934,6 +2516,7 @@ window.__ModuleLoader__.load({
       injectCss,
       BookmarkSparkleIcon, SparkleGlyph, RefreshGlyph, WarnGlyph,
       SavePromptAction, PromptFenceLayer, PromptLibraryTab,
+      PromptLibraryPanel, PromptLibraryDialog, PromptLibraryLauncher,
     }
 
     return api

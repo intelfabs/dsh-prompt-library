@@ -4,3 +4,5 @@
       config: {}
     - id: auxiliary-model-prompt-title
       name: '@deepseek-ai/dsh-auxiliary-model/slot'
+    - id: auxiliary-model-prompt-extract
+      name: '@deepseek-ai/dsh-auxiliary-model/slot'

@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.2.0
+
+- Sparkle save now extracts reusable prompt content automatically:
+  a whole-reply single fence (unchanged), a unique explicit `prompt` fence
+  anywhere in the reply, or a unique clearly prompt-labelled section.
+  Ambiguous prompt-cued candidates use a **separate** auxiliary task,
+  **Prompt selection** (`prompt-extract`), which may return only a local
+  candidate id or `whole`. Invalid output, unavailability, failure, or timeout
+  falls back to saving the whole reply; model-written prose is never stored.
+  `POST /prompts` responses return a non-persisted `savedAs` indication
+  (`prompt` or `full-reply`), and the save toast reports which happened.
+- Titles infer their dominant natural language from the stored prompt body
+  only, ignoring code, commands, URLs, paths, and UI locale. The title model
+  receives an explicit target language; a confidently wrong-language title is
+  retried once and then settles to the deterministic body-derived fallback.
+- Manual prompts: **Add prompt** in the library header and empty state opens an
+  inline body-only form with validation, Save/Cancel, draft preservation on
+  error, and no title field. `POST /prompts {"body":"..."}` stores the prompt
+  with `source: null`, dedupes/limits it, and titles it automatically.
+- Composer quick-open: a compact **Prompts** button with the live count in
+  `conversation.input.right` opens a searchable modal dialog/sheet through a
+  document portal, backed by the same shared library component and store as
+  the sidebar tab. It supports Add and every card action; inserting targets
+  the current session's composer and closes the dialog. Escape, backdrop, and
+  Close restore focus to the trigger.
+- `prompts.v1.json` stays at envelope version `1` with the exact previous
+  record fields and source kinds (`null`, `message`, `block`); no storage
+  migration is required.
+
 ## 0.1.0
 
 - One-click sparkle/bookmark action on finalized assistant replies with text:

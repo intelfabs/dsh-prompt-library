@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { detectLanguage } from '../lib/language.js'
 import { loadHostModules, requireExport } from './helpers/surface.mjs'
 
 const modules = await loadHostModules()
@@ -108,6 +109,37 @@ test('the title system prompt states the plain-title contract and the configured
   assert.match(prompt, /no explanation/i)
   assert.match(prompt, /at most 60 characters/i)
   assert.match(buildTitleSystemPrompt(42), /at most 42 characters/i)
+})
+
+test('the title system prompt names an explicit language target instead of the generic fallback', () => {
+  const zh = buildTitleSystemPrompt(60, { code: 'zh', name: 'Chinese', confidence: 'high' })
+  assert.match(zh, /Write the title in Chinese \(zh\)\./)
+  assert.doesNotMatch(zh, /prompt's own language/i)
+  assert.match(zh, /Do not use any other language for the title\./)
+  assert.match(zh, /one short title/i)
+  assert.match(zh, /plain text/i)
+  assert.match(zh, /at most 60 characters/i)
+
+  const ja = buildTitleSystemPrompt(42, 'ja')
+  assert.match(ja, /Write the title in Japanese \(ja\)\./)
+  assert.match(ja, /at most 42 characters/i)
+
+  const regional = buildTitleSystemPrompt(60, 'zh-CN')
+  assert.match(regional, /Write the title in Chinese \(zh\)\./)
+
+  const fromDetection = buildTitleSystemPrompt(60, detectLanguage('Write a short guide for the team about the harbor changes.'))
+  assert.match(fromDetection, /Write the title in English \(en\)\./)
+
+  // Without a target the generic fallback instruction is preserved.
+  const generic = buildTitleSystemPrompt(60)
+  assert.match(generic, /Write the title in the prompt's own language\./)
+  assert.doesNotMatch(generic, /Write the title in \w+ \(/)
+
+  // Unknown or malformed targets fall back to the generic instruction.
+  const unknown = buildTitleSystemPrompt(60, { code: 'xx', name: 'Klingon' })
+  assert.match(unknown, /own language/i)
+  assert.doesNotMatch(unknown, /Klingon/)
+  assert.match(buildTitleSystemPrompt(60, null), /own language/i)
 })
 
 test('the title user text starts with the literal marker and truncates the body by code points', () => {

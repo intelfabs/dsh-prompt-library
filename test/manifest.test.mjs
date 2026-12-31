@@ -8,10 +8,10 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const read = name => readFile(join(ROOT, name), 'utf8')
 const json = async name => JSON.parse(await read(name))
 
-test('package.json declares the v0.1 identity, 0.4.x-only compatibility and optional runtime peers', async () => {
+test('package.json declares the v0.2 identity, 0.4.x-only compatibility and optional runtime peers', async () => {
   const pkg = await json('package.json')
   assert.equal(pkg.name, 'dsh-prompt-library')
-  assert.equal(pkg.version, '0.1.0')
+  assert.equal(pkg.version, '0.2.0')
   assert.equal(pkg.type, 'module')
   assert.equal(pkg.main, 'index.js')
   assert.equal(pkg.license, 'MIT')
@@ -59,7 +59,7 @@ test('package.json dsh manifest declares the bundle patch and the web client', a
   assert.match(pkg.scripts.test, /test\/\*\.test\.mjs/)
 })
 
-test('cordis.patch.yml inserts the plugin row and the auxiliary-model-prompt-title slot row', async () => {
+test('cordis.patch.yml inserts the plugin row and both auxiliary-model slot rows', async () => {
   const yaml = await read('cordis.patch.yml')
   assert.match(yaml, /^\s*-\s*insert:\s*$/m, 'a single insert list')
   // Parse the tiny known shape: `- id: <id>` followed by `name: <name>` at one deeper indent.
@@ -83,11 +83,17 @@ test('cordis.patch.yml inserts the plugin row and the auxiliary-model-prompt-tit
       current.config = m[2]
     }
   }
-  assert.deepEqual(rows.map(row => row.id), ['dsh-prompt-library', 'auxiliary-model-prompt-title'])
+  assert.deepEqual(rows.map(row => row.id), [
+    'dsh-prompt-library',
+    'auxiliary-model-prompt-title',
+    'auxiliary-model-prompt-extract',
+  ])
   assert.equal(rows[0].name, 'dsh-prompt-library')
   assert.equal(rows[0].config, '{}')
   assert.equal(rows[1].name, '@deepseek-ai/dsh-auxiliary-model/slot')
   assert.equal(rows[1].config, undefined, 'slot row omits config (walk defaults)')
+  assert.equal(rows[2].name, '@deepseek-ai/dsh-auxiliary-model/slot')
+  assert.equal(rows[2].config, undefined, 'selector slot row omits config (walk defaults)')
   assert.equal(yaml.replace(/^\s*#.*$/gm, '').split(/^\s*-\s*insert:\s*$/m).length - 1, 1, 'one insert block only')
 })
 

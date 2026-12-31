@@ -11,6 +11,7 @@ import { AuxiliaryModel } from '@deepseek-ai/dsh-auxiliary-model'
 import { createPromptStore } from './lib/store.js'
 import { createMessageResolver } from './lib/messages.js'
 import { createTitleService } from './lib/titles.js'
+import { createPromptSelector } from './lib/selector.js'
 import { createRoutes, ROUTE_PREFIX } from './lib/routes.js'
 import { DEFAULT_LIMITS, normalizeLimits, resolveHome } from './lib/limits.js'
 
@@ -27,6 +28,18 @@ const PROMPT_TITLE_LABEL = {
   fr: 'Titres des prompts',
   pt: 'Títulos de prompts',
   ru: 'Заголовки промптов',
+}
+
+/** Localized auxiliary task label for the multi-candidate selection task. */
+const PROMPT_EXTRACT_LABEL = {
+  en: 'Prompt selection',
+  zh: '提示词选择',
+  ja: 'プロンプトの選択',
+  de: 'Prompt-Auswahl',
+  es: 'Selección de prompts',
+  fr: 'Sélection des prompts',
+  pt: 'Seleção de prompts',
+  ru: 'Выбор промпта',
 }
 
 /**
@@ -47,10 +60,20 @@ export function apply(ctx, config = {}) {
     label: PROMPT_TITLE_LABEL,
   })
 
+  // Second task: when a reply offers several candidate prompts, the
+  // auxiliary model only picks one candidate id (never writes prompt text).
+  const selectorSlot = AuxiliaryModel.bindSlot(ctx, {
+    id: 'prompt-extract',
+    defaultModel: 'auxiliary',
+    defaultEffort: 'lowest',
+    label: PROMPT_EXTRACT_LABEL,
+  })
+
   const store = createPromptStore({ stateDir, filePath: config.filePath, limits })
   const resolver = createMessageResolver({ ctx, limits })
   const titles = createTitleService({ ctx, store, slot, limits })
-  const routes = createRoutes({ store, titles, resolver, limits })
+  const selector = createPromptSelector({ ctx, slot: selectorSlot, limits })
+  const routes = createRoutes({ store, titles, resolver, selector, limits })
 
   ctx.effect(() => {
     void titles.start().catch((error) => {
@@ -74,6 +97,8 @@ export function apply(ctx, config = {}) {
     filePath: store.filePath,
     limits,
     slot,
+    selectorSlot,
+    selector,
     store,
     titles,
     routes,

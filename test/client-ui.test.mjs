@@ -5,7 +5,7 @@ import { deferred } from './helpers/fakes.mjs'
 import { FIXED_NOW } from './helpers/fixtures.mjs'
 import { findAll, find, makeEvent, serialize, settle, textOf } from './helpers/mini-react.mjs'
 
-const { api, mount, emitWindow } = await loadClientModule()
+const { api, mount, emitWindow, code: clientSource, ReactDOM } = await loadClientModule()
 const I = api.__internals
 const tEn = I.defaultT
 
@@ -24,11 +24,12 @@ const pl = (id, overrides = {}) => ({
 })
 
 function makeManualStore(initialState = {}, handlers = {}) {
+  const initialPrompts = Array.isArray(initialState.prompts) ? initialState.prompts : []
   let state = {
     status: 'ready',
     prompts: [],
     limits: { maxPrompts: 500, maxBodyChars: 50000, maxTitleChars: 60 },
-    count: 0,
+    count: initialPrompts.length,
     error: null,
     code: null,
     corrupt: false,
@@ -37,7 +38,7 @@ function makeManualStore(initialState = {}, handlers = {}) {
     ...initialState,
   }
   const listeners = new Set()
-  const calls = { saveMessage: [], saveBlock: [], editPrompt: [], regenerateTitle: [], deletePrompt: [], refresh: [], subscribe: 0 }
+  const calls = { saveMessage: [], saveBlock: [], addPrompt: [], editPrompt: [], regenerateTitle: [], deletePrompt: [], refresh: [], subscribe: 0 }
   const store = {
     calls,
     getState: () => state,
@@ -58,6 +59,11 @@ function makeManualStore(initialState = {}, handlers = {}) {
       calls.saveBlock.push({ sessionId, lang, code })
       if (!handlers.saveBlock) return Promise.reject(new Error('no saveBlock handler'))
       return handlers.saveBlock(sessionId, lang, code, store)
+    },
+    addPrompt(body) {
+      calls.addPrompt.push(body)
+      if (!handlers.addPrompt) return Promise.reject(new Error('no addPrompt handler'))
+      return handlers.addPrompt(body, store)
     },
     editPrompt(id, body) {
       calls.editPrompt.push({ id, body })
@@ -95,6 +101,31 @@ async function change(vnode, value) {
   await settle()
 }
 
+function installFakeDocument() {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const body = { tagName: 'BODY', children: [] }
+  const doc = {
+    body,
+    activeElement: null,
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector() { return null },
+  }
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    writable: true,
+    value: doc,
+  })
+  return {
+    doc,
+    body,
+    restore() {
+      if (previous === undefined) delete globalThis.document
+      else Object.defineProperty(globalThis, 'document', previous)
+    },
+  }
+}
+
 /* ------------------------------------------------------------- save action -- */
 
 test('SavePromptAction: one click saves immediately, shows saving/saved states, toast and no form', async () => {
@@ -118,6 +149,7 @@ test('SavePromptAction: one click saves immediately, shows saving/saved states, 
     assert.equal(button.props['data-pl-saved'], '0')
     assert.equal(button.props['data-pl-busy'], '0')
     assert.equal(button.props['data-pl-message-id'], 'message-1')
+    assert.equal(button.props['data-pl-saved-as'], undefined, 'no savedAs before a save happens')
     assert.equal(button.props['aria-label'], 'Save to Prompt Library')
     assert.equal(button.props.title, 'Save to Prompt Library')
     assert.equal(button.props['aria-busy'], undefined)
@@ -137,18 +169,20 @@ test('SavePromptAction: one click saves immediately, shows saving/saved states, 
     await click(button)
     assert.equal(store.calls.saveMessage.length, 1, 'clicks while busy are ignored')
 
-    gate.resolve({ ok: true, created: true, deduped: false, prompt: saved })
+    gate.resolve({ ok: true, created: true, deduped: false, savedAs: 'prompt', prompt: saved })
     await settle(); await settle()
     button = el(inst.tree, 'data-pl-save-button')
     assert.equal(button.props['data-pl-saved'], '1')
     assert.equal(button.props['data-pl-busy'], '0')
+    assert.equal(button.props['data-pl-saved-as'], 'prompt')
     assert.equal(button.props['aria-label'], 'Saved to Prompt Library')
     assert.equal(button.props['aria-disabled'], 'true')
     assert.equal(button.props['aria-busy'], undefined)
     const toast = el(inst.tree, 'data-pl-toast')
     assert.ok(toast, 'success toast is rendered')
     assert.equal(toast.props.role, 'status')
-    assert.equal(textOf(toast), 'Saved to Prompt Library')
+    assert.equal(toast.props['data-pl-saved-as'], 'prompt')
+    assert.equal(textOf(toast), 'Saved prompt to Prompt Library')
     await click(button)
     assert.equal(store.calls.saveMessage.length, 1, 'saved button is a no-op')
     assert.doesNotMatch(serialize(inst.tree), /<input|<textarea/, 'still no inputs after saving')
@@ -163,6 +197,7 @@ test('SavePromptAction: saved state survives reload from the shared list and ded
   const inst = mount(I.SavePromptAction, { sessionId: 's1', messageId: 'm1', store, t: tEn })
   let button = el(inst.tree, 'data-pl-save-button')
   assert.equal(button.props['data-pl-saved'], '1')
+  assert.equal(button.props['data-pl-saved-as'], undefined, 'reloaded saved state does not invent a savedAs value')
   assert.equal(button.props['aria-label'], 'Saved to Prompt Library')
   assert.equal(button.props['aria-disabled'], 'true')
   await click(button)
@@ -182,8 +217,37 @@ test('SavePromptAction: saved state survives reload from the shared list and ded
   await settle()
   button = el(inst2.tree, 'data-pl-save-button')
   assert.equal(button.props['data-pl-saved'], '1')
-  assert.equal(textOf(el(inst2.tree, 'data-pl-toast')), 'Saved to Prompt Library')
+  assert.equal(button.props['data-pl-saved-as'], 'full-reply', 'legacy response without savedAs defaults to full-reply')
+  const toast2 = el(inst2.tree, 'data-pl-toast')
+  assert.equal(toast2.props['data-pl-saved-as'], 'full-reply')
+  assert.equal(textOf(toast2), 'Saved full reply to Prompt Library')
   inst2.unmount()
+})
+
+test('SavePromptAction: savedAs prompt and full-reply produce distinct honest toast/status copy', async () => {
+  for (const [savedAs, expected] of [
+    ['prompt', 'Saved prompt to Prompt Library'],
+    ['full-reply', 'Saved full reply to Prompt Library'],
+  ]) {
+    const saved = pl(`p_saved_as_${savedAs}`, { source: { kind: 'message', sessionId: 's-a', messageId: 'm-a' } })
+    const store = makeManualStore({ prompts: [] }, {
+      saveMessage: async (sessionId, messageId, s) => {
+        s.setState({ prompts: [saved] })
+        return { ok: true, created: true, deduped: false, savedAs, prompt: saved }
+      },
+    })
+    const inst = mount(I.SavePromptAction, { sessionId: 's-a', messageId: 'm-a', store, t: tEn })
+    await click(el(inst.tree, 'data-pl-save-button'))
+    await settle()
+    const button = el(inst.tree, 'data-pl-save-button')
+    const toast = el(inst.tree, 'data-pl-toast')
+    assert.equal(button.props['data-pl-saved-as'], savedAs)
+    assert.equal(toast.props['data-pl-saved-as'], savedAs)
+    assert.equal(textOf(toast), expected)
+    assert.notEqual(textOf(toast), 'Saved to Prompt Library')
+    assert.equal(button.props['aria-label'], 'Saved to Prompt Library')
+    inst.unmount()
+  }
 })
 
 test('SavePromptAction: errors restore the button with a short diagnostic; corrupt stores and missing ids never POST', async () => {
@@ -868,5 +932,490 @@ test('PromptLibraryTab: "/" focuses and selects the search box while visible, ig
     assert.equal(ref.current.focusCalls, focusedBefore, 'typing / inside an input does not steal focus')
   } finally {
     inst.unmount()
+  }
+})
+
+/* ------------------------------------------------------------- manual add -- */
+
+test('PromptLibraryTab: Add prompt opens a body-only inline form, validates blank/over-limit drafts, saves and shows the new pending card', async () => {
+  const store = makeManualStore({ prompts: [], limits: { maxPrompts: 10, maxBodyChars: 30, maxTitleChars: 60 } }, {
+    addPrompt: async (body, s) => {
+      const created = pl('p_00000100-0000-4000-8000-000000000100', {
+        body,
+        titleState: 'pending',
+        titleSource: undefined,
+        titledAt: undefined,
+        source: null,
+        createdAt: FIXED_NOW + 9,
+      })
+      s.setState({ prompts: [created] })
+      return { ok: true, created: true, deduped: false, savedAs: 'prompt', prompt: created }
+    },
+  })
+  const inst = mount(I.PromptLibraryTab, { sessionId: 's1', store, t: tEn })
+  try {
+    assert.equal(textOf(el(inst.tree, 'data-pl-add-empty')), 'Add prompt')
+    const headerAdd = el(inst.tree, 'data-pl-add')
+    assert.ok(headerAdd)
+    assert.equal(textOf(headerAdd), 'Add prompt')
+    assert.equal(headerAdd.props['aria-expanded'], 'false')
+    assert.equal(headerAdd.props.disabled, false)
+
+    await click(headerAdd)
+    assert.ok(el(inst.tree, 'data-pl-add-form'))
+    assert.equal(el(inst.tree, 'data-pl-add').props['aria-expanded'], 'true')
+    assert.equal(el(inst.tree, 'data-pl-add').props.disabled, true, 'header Add is disabled while the form is open')
+    const textarea = el(inst.tree, 'data-pl-add-body')
+    assert.equal(textarea.type, 'textarea')
+    assert.equal(textarea.props['aria-label'], 'Prompt body')
+    assert.equal(textarea.props.value, '')
+    assert.equal(textOf(el(inst.tree, 'data-pl-add-count')), '0 / 30')
+    assert.equal(allEl(inst.tree, 'data-pl-add-form').length, 1)
+    assert.equal(findAll(inst.tree, n => n.type === 'input').length, 1, 'search stays the only input')
+    assert.equal(findAll(inst.tree, n => n.type === 'textarea').length, 1, 'the add form has one body textarea')
+    assert.doesNotMatch(serialize(el(inst.tree, 'data-pl-add-form')), /<input|<textarea[^>]*title/i, 'no title field in the add form')
+
+    await change(el(inst.tree, 'data-pl-add-body'), '   ')
+    await click(el(inst.tree, 'data-pl-add-save'))
+    assert.equal(store.calls.addPrompt.length, 0)
+    assert.ok(el(inst.tree, 'data-pl-add-form'), 'blank validation keeps the form open')
+    assert.equal(textOf(el(inst.tree, 'data-pl-add-error')), 'A prompt cannot be blank.')
+    assert.equal(el(inst.tree, 'data-pl-add-error').props.role, 'alert')
+    assert.equal(el(inst.tree, 'data-pl-add-body').props.value, '   ', 'blank draft is preserved')
+
+    const over = 'x'.repeat(31)
+    await change(el(inst.tree, 'data-pl-add-body'), over)
+    assert.equal(textOf(el(inst.tree, 'data-pl-add-count')), '31 / 30')
+    await click(el(inst.tree, 'data-pl-add-save'))
+    assert.equal(store.calls.addPrompt.length, 0)
+    assert.equal(textOf(el(inst.tree, 'data-pl-add-error')), 'This prompt is too long (31 / 30).')
+    assert.equal(el(inst.tree, 'data-pl-add-body').props.value, over, 'over-limit draft is preserved')
+
+    await change(el(inst.tree, 'data-pl-add-body'), 'Fresh manual body')
+    assert.equal(textOf(el(inst.tree, 'data-pl-add-count')), '17 / 30')
+    await click(el(inst.tree, 'data-pl-add-save'))
+    await settle()
+    assert.deepEqual(store.calls.addPrompt, ['Fresh manual body'])
+    assert.equal(el(inst.tree, 'data-pl-add-form'), undefined)
+    assert.equal(el(inst.tree, 'data-pl-add').props['aria-expanded'], 'false')
+    assert.equal(el(inst.tree, 'data-pl-add').props.disabled, false)
+    assert.equal(textOf(el(inst.tree, 'data-pl-tab-status')), 'Prompt added to the library')
+    assert.equal(el(inst.tree, 'data-pl-empty'), undefined)
+    const cards = allEl(inst.tree, 'data-pl-card')
+    assert.equal(cards.length, 1)
+    assert.ok(find(cards[0], n => n.props && n.props['data-pl-title-pending'] === '1'), 'the new manual prompt is pending naming')
+    assert.equal(store.getState().prompts[0].source, null)
+  } finally {
+    inst.unmount()
+  }
+})
+
+test('PromptLibraryTab: empty-state Add opens the form; Cancel/Escape discard drafts, Ctrl+Enter saves', async () => {
+  let seq = 0
+  const store = makeManualStore({ prompts: [], limits: { maxPrompts: 10, maxBodyChars: 200, maxTitleChars: 60 } }, {
+    addPrompt: async (body, s) => {
+      seq += 1
+      const created = pl('p_manual_' + String(seq), {
+        body,
+        titleState: 'pending',
+        titleSource: undefined,
+        titledAt: undefined,
+        source: null,
+        createdAt: FIXED_NOW + seq,
+      })
+      s.setState({ prompts: [created] })
+      return { ok: true, created: true, deduped: false, savedAs: 'prompt', prompt: created }
+    },
+  })
+  const inst = mount(I.PromptLibraryTab, { sessionId: 's1', store, t: tEn })
+  try {
+    await click(el(inst.tree, 'data-pl-add-empty'))
+    let textarea = el(inst.tree, 'data-pl-add-body')
+    assert.ok(textarea)
+    assert.ok(textarea.props.ref.current.focusCalls >= 1, 'opening the form focuses the body textarea')
+    await change(textarea, 'Discard by cancel')
+    await click(el(inst.tree, 'data-pl-add-cancel'))
+    assert.equal(el(inst.tree, 'data-pl-add-form'), undefined)
+
+    await click(el(inst.tree, 'data-pl-add-empty'))
+    assert.equal(el(inst.tree, 'data-pl-add-body').props.value, '', 'Cancel cleared the draft')
+    await change(el(inst.tree, 'data-pl-add-body'), 'Discard by escape')
+    const esc = makeEvent({ key: 'Escape' })
+    el(inst.tree, 'data-pl-add-body').props.onKeyDown(esc.event)
+    await settle()
+    assert.equal(esc.calls.preventDefault, 1)
+    assert.equal(esc.calls.stopPropagation, 1)
+    assert.equal(el(inst.tree, 'data-pl-add-form'), undefined)
+
+    await click(el(inst.tree, 'data-pl-add-empty'))
+    assert.equal(el(inst.tree, 'data-pl-add-body').props.value, '', 'Escape cleared the draft')
+    await change(el(inst.tree, 'data-pl-add-body'), 'Saved by shortcut')
+    const enter = makeEvent({ key: 'Enter', ctrlKey: true })
+    el(inst.tree, 'data-pl-add-body').props.onKeyDown(enter.event)
+    await settle(); await settle()
+    assert.equal(enter.calls.preventDefault, 1)
+    assert.equal(enter.calls.stopPropagation, 1)
+    assert.deepEqual(store.calls.addPrompt, ['Saved by shortcut'])
+    assert.equal(el(inst.tree, 'data-pl-add-form'), undefined)
+    assert.equal(textOf(el(inst.tree, 'data-pl-tab-status')), 'Prompt added to the library')
+    assert.equal(allEl(inst.tree, 'data-pl-card').length, 1)
+  } finally {
+    inst.unmount()
+  }
+})
+
+test('PromptLibraryTab: duplicate, network and corrupt add errors keep the form open and the draft intact', async () => {
+  const store = makeManualStore({ prompts: [], limits: { maxPrompts: 10, maxBodyChars: 200, maxTitleChars: 60 } }, {
+    addPrompt: async (body, s) => {
+      if (body === 'Duplicate draft') {
+        throw Object.assign(new Error('That prompt already exists in the library.'), { code: 'duplicate', status: 409, existingId: 'p_other' })
+      }
+      if (body === 'Network draft') throw Object.assign(new Error('offline'), { code: 'network', status: 0 })
+      if (body === 'Corrupt draft') {
+        s.setState({ status: 'error', corrupt: true, code: 'store-corrupt', error: 'damaged' })
+        throw Object.assign(new Error('Prompt Library storage is damaged'), { code: 'store-corrupt', status: 409 })
+      }
+      throw new Error('unexpected body')
+    },
+  })
+  const inst = mount(I.PromptLibraryTab, { sessionId: 's1', store, t: tEn })
+  try {
+    await click(el(inst.tree, 'data-pl-add'))
+    await change(el(inst.tree, 'data-pl-add-body'), 'Duplicate draft')
+    await click(el(inst.tree, 'data-pl-add-save'))
+    await settle()
+    assert.equal(store.calls.addPrompt.length, 1)
+    assert.ok(el(inst.tree, 'data-pl-add-form'))
+    assert.equal(textOf(el(inst.tree, 'data-pl-add-error')), 'That prompt already exists in the library.')
+    assert.equal(el(inst.tree, 'data-pl-add-body').props.value, 'Duplicate draft')
+    assert.equal(el(inst.tree, 'data-pl-add-save').props.disabled, false)
+
+    await change(el(inst.tree, 'data-pl-add-body'), 'Network draft')
+    await click(el(inst.tree, 'data-pl-add-save'))
+    await settle()
+    assert.equal(store.calls.addPrompt.length, 2)
+    assert.ok(el(inst.tree, 'data-pl-add-form'))
+    assert.equal(textOf(el(inst.tree, 'data-pl-add-error')), 'Could not reach the Prompt Library.')
+    assert.equal(el(inst.tree, 'data-pl-add-body').props.value, 'Network draft')
+
+    await change(el(inst.tree, 'data-pl-add-body'), 'Corrupt draft')
+    await click(el(inst.tree, 'data-pl-add-save'))
+    await settle(); await settle()
+    assert.equal(store.calls.addPrompt.length, 3)
+    assert.ok(el(inst.tree, 'data-pl-add-form'), 'corrupt error keeps the form open')
+    assert.equal(el(inst.tree, 'data-pl-add-body').props.value, 'Corrupt draft', 'corrupt error keeps the draft')
+    assert.ok(el(inst.tree, 'data-pl-corrupt'))
+    assert.match(textOf(el(inst.tree, 'data-pl-add-error')), /prompts\.v1\.json is damaged/)
+    assert.equal(el(inst.tree, 'data-pl-add-save').props.disabled, true)
+    assert.equal(el(inst.tree, 'data-pl-add').props.disabled, true)
+  } finally {
+    inst.unmount()
+  }
+})
+
+/* ---------------------------------------------------------- shared launcher -- */
+
+test('shared PromptLibraryPanel backs both the tab and dialog; launcher slot registers order 900 and shows a live count', async () => {
+  assert.equal(typeof I.PromptLibraryPanel, 'function')
+  assert.ok((clientSource.match(/h\(PromptLibraryPanel,/g) ?? []).length >= 2, 'both the tab and dialog render the shared panel')
+  const plugin = applyPlugin()
+  try {
+    const entry = plugin.registered.slots.find(slot => slot.def.name === 'conversation.input.right')
+    assert.ok(entry, 'launcher slot registered')
+    assert.equal(entry.def.order, 900)
+    assert.equal(entry.def.locale, 'dsh-prompt-library')
+    assert.equal(entry.def.id, 'prompt-library-launcher')
+    assert.equal(entry.component, I.PromptLibraryLauncher)
+    assert.deepEqual(entry.def.inject('session-launch'), { plSessionId: 'session-launch' })
+
+    const prompts = [pl('p_a'), pl('p_b'), pl('p_c')]
+    const store = makeManualStore({ prompts })
+    const inst = mount(I.PromptLibraryLauncher, { store, ...entry.def.inject('session-launch'), t: tEn })
+    try {
+      const button = el(inst.tree, 'data-pl-launcher')
+      assert.ok(button)
+      assert.equal(button.props.type, 'button')
+      assert.equal(button.props['aria-haspopup'], 'dialog')
+      assert.equal(button.props['aria-expanded'], 'false')
+      assert.equal(button.props['aria-label'], 'Prompts (3 saved)')
+      assert.equal(textOf(el(inst.tree, 'data-pl-launcher-count')), '3')
+      assert.match(textOf(button), /Prompts/)
+      store.setState({ prompts: [...prompts, pl('p_d'), pl('p_e')] })
+      await settle()
+      assert.equal(textOf(el(inst.tree, 'data-pl-launcher-count')), '5')
+      assert.equal(el(inst.tree, 'data-pl-launcher').props['aria-label'], 'Prompts (5 saved)')
+    } finally {
+      inst.unmount()
+    }
+  } finally {
+    plugin.dispose()
+  }
+})
+
+test('quick-open dialog portals into document.body, focuses search, and contains the shared panel add + card actions', async () => {
+  const docEnv = installFakeDocument()
+  try {
+    const prompt = pl('p_dialog_one', { body: 'Dialog body', title: 'Dialog title' })
+    const store = makeManualStore({ prompts: [prompt] })
+    const inst = mount(I.PromptLibraryLauncher, { store, plSessionId: 'session-dialog', t: tEn })
+    try {
+      await click(el(inst.tree, 'data-pl-launcher'))
+      const portalCall = ReactDOM.calls.portals.at(-1)
+      assert.ok(portalCall)
+      assert.equal(portalCall.container, docEnv.doc.body)
+      const portal = find(inst.tree, node => node.__plPortal === true)
+      assert.ok(portal, 'dialog is rendered through ReactDOM.createPortal')
+      assert.equal(portal.container, docEnv.body)
+      const dialog = el(inst.tree, 'data-pl-dialog')
+      assert.ok(dialog)
+      assert.equal(dialog.props.role, 'dialog')
+      assert.equal(dialog.props['aria-modal'], 'true')
+      assert.ok(dialog.props['aria-labelledby'])
+      assert.ok(el(inst.tree, 'data-pl-dialog-backdrop'))
+      assert.ok(el(inst.tree, 'data-pl-dialog-close'))
+      assert.equal(el(inst.tree, 'data-pl-launcher').props['aria-expanded'], 'true')
+      assert.ok(el(inst.tree, 'data-pl-tab'), 'dialog renders the same shared panel hooks as the tab')
+      assert.ok(el(inst.tree, 'data-pl-panel', 'dialog'))
+
+      const search = el(inst.tree, 'data-pl-search')
+      assert.equal(search.props['aria-label'], 'Search prompts')
+      assert.equal(search.props.placeholder, 'Search titles and prompts')
+      assert.ok(search.props.ref.current.focusCalls >= 1, 'focus moves into the search box on open')
+      assert.ok(el(inst.tree, 'data-pl-count'))
+      assert.ok(el(inst.tree, 'data-pl-refresh'))
+      assert.equal(textOf(el(inst.tree, 'data-pl-add')), 'Add prompt')
+      const card = cardById(inst.tree, prompt.id)
+      assert.ok(card)
+      for (const hook of ['data-pl-insert', 'data-pl-edit', 'data-pl-regenerate', 'data-pl-delete']) {
+        assert.ok(el(card, hook), `dialog card exposes ${hook}`)
+      }
+
+      await click(el(inst.tree, 'data-pl-add'))
+      assert.ok(el(inst.tree, 'data-pl-add-form'), 'add form opens inside the dialog panel')
+      assert.ok(el(inst.tree, 'data-pl-add-body'))
+      assert.ok(el(inst.tree, 'data-pl-add-body').props.ref.current.focusCalls >= 1)
+      assert.ok(el(inst.tree, 'data-pl-add-count'))
+    } finally {
+      inst.unmount()
+    }
+  } finally {
+    docEnv.restore()
+  }
+})
+
+test('quick-open dialog closes via Escape, backdrop itself and Close; focus returns to the trigger; unmount cleans up', async () => {
+  const docEnv = installFakeDocument()
+  try {
+    const store = makeManualStore({ prompts: [pl('p_close')] })
+    const inst = mount(I.PromptLibraryLauncher, { store, plSessionId: 'session-close', t: tEn })
+    try {
+      const triggerRef = el(inst.tree, 'data-pl-launcher').props.ref
+      const focusCount = () => triggerRef.current.focusCalls || 0
+      const open = async () => {
+        await click(el(inst.tree, 'data-pl-launcher'))
+        assert.ok(el(inst.tree, 'data-pl-dialog'))
+      }
+
+      await open()
+      const backdrop = el(inst.tree, 'data-pl-dialog-backdrop')
+      const child = { tagName: 'DIV' }
+      const childClick = makeEvent({ target: child, currentTarget: backdrop })
+      backdrop.props.onClick(childClick.event)
+      await settle()
+      assert.ok(el(inst.tree, 'data-pl-dialog'), 'clicking inside the dialog does not close it')
+
+      const beforeBackdrop = focusCount()
+      const back = makeEvent({ target: backdrop, currentTarget: backdrop })
+      backdrop.props.onClick(back.event)
+      await settle()
+      assert.equal(el(inst.tree, 'data-pl-dialog'), undefined)
+      assert.equal(focusCount(), beforeBackdrop + 1, 'backdrop close returns focus to the trigger')
+
+      await open()
+      const beforeEsc = focusCount()
+      el(inst.tree, 'data-pl-dialog').props.onKeyDown(makeEvent({ key: 'Escape' }).event)
+      await settle()
+      assert.equal(el(inst.tree, 'data-pl-dialog'), undefined)
+      assert.equal(focusCount(), beforeEsc + 1, 'Escape close returns focus to the trigger')
+
+      await open()
+      const beforeClose = focusCount()
+      await click(el(inst.tree, 'data-pl-dialog-close'))
+      assert.equal(el(inst.tree, 'data-pl-dialog'), undefined)
+      assert.equal(focusCount(), beforeClose + 1, 'Close button returns focus to the trigger')
+
+      await open()
+      const beforeBackdropClick = focusCount()
+      await click(el(inst.tree, 'data-pl-dialog-backdrop'))
+      assert.equal(el(inst.tree, 'data-pl-dialog'), undefined, 'a plain backdrop click also closes')
+      assert.equal(focusCount(), beforeBackdropClick + 1)
+
+      await open()
+      const beforeUnmount = focusCount()
+      inst.unmount()
+      assert.equal(inst.unmounted, true)
+      assert.equal(focusCount(), beforeUnmount + 1, 'unmounting the launcher runs portal/dialog cleanup')
+    } finally {
+      inst.unmount()
+    }
+  } finally {
+    docEnv.restore()
+  }
+})
+
+test('quick-open dialog: empty search Escape reaches dialog close; non-empty search, add, edit and confirm Escapes cancel only the inner action', async () => {
+  const docEnv = installFakeDocument()
+  try {
+    const prompt = pl('p_dialog_inner', { body: 'Inner body', title: 'Inner title' })
+    const store = makeManualStore({ prompts: [prompt] })
+    const inst = mount(I.PromptLibraryLauncher, { store, plSessionId: 'session-inner', t: tEn })
+    const panelRoot = () => el(inst.tree, 'data-pl-panel', 'dialog')
+    try {
+      await click(el(inst.tree, 'data-pl-launcher'))
+      await change(el(inst.tree, 'data-pl-search'), 'Inner')
+      assert.equal(el(inst.tree, 'data-pl-search').props.value, 'Inner')
+      const searchEsc = makeEvent({ key: 'Escape' })
+      el(inst.tree, 'data-pl-search').props.onKeyDown(searchEsc.event)
+      await settle()
+      assert.equal(searchEsc.calls.preventDefault, 1)
+      assert.equal(searchEsc.calls.stopPropagation, 1)
+      assert.equal(el(inst.tree, 'data-pl-search').props.value, '')
+      assert.ok(el(inst.tree, 'data-pl-dialog'), 'non-empty search Escape clears search without closing')
+
+      const emptyEsc = makeEvent({ key: 'Escape' })
+      el(inst.tree, 'data-pl-search').props.onKeyDown(emptyEsc.event)
+      assert.equal(emptyEsc.calls.preventDefault, 0)
+      assert.equal(emptyEsc.calls.stopPropagation, 0, 'empty search leaves Escape for the panel/dialog')
+
+      await click(el(inst.tree, 'data-pl-add'))
+      assert.ok(el(inst.tree, 'data-pl-add-form'))
+      let esc = makeEvent({ key: 'Escape' })
+      panelRoot().props.onKeyDown(esc.event)
+      await settle()
+      assert.equal(esc.calls.preventDefault, 1)
+      assert.equal(esc.calls.stopPropagation, 1)
+      assert.equal(el(inst.tree, 'data-pl-add-form'), undefined, 'panel Escape cancels the add form')
+      assert.ok(el(inst.tree, 'data-pl-dialog'), 'inner add cancellation keeps the dialog open')
+
+      await click(el(inst.tree, 'data-pl-add'))
+      await change(el(inst.tree, 'data-pl-add-body'), 'Draft to discard')
+      await click(el(inst.tree, 'data-pl-add-cancel'))
+      await click(el(inst.tree, 'data-pl-add'))
+      assert.equal(el(inst.tree, 'data-pl-add-body').props.value, '')
+      await click(el(inst.tree, 'data-pl-add-cancel'))
+
+      await click(el(cardById(inst.tree, prompt.id), 'data-pl-edit'))
+      assert.ok(el(cardById(inst.tree, prompt.id), 'data-pl-editor'))
+      esc = makeEvent({ key: 'Escape' })
+      panelRoot().props.onKeyDown(esc.event)
+      await settle()
+      assert.equal(esc.calls.stopPropagation, 1)
+      assert.equal(el(cardById(inst.tree, prompt.id), 'data-pl-editor'), undefined)
+      assert.ok(el(inst.tree, 'data-pl-dialog'), 'inner edit cancellation keeps the dialog open')
+
+      await click(el(cardById(inst.tree, prompt.id), 'data-pl-delete'))
+      assert.ok(el(cardById(inst.tree, prompt.id), 'data-pl-confirm'))
+      esc = makeEvent({ key: 'Escape' })
+      panelRoot().props.onKeyDown(esc.event)
+      await settle()
+      assert.equal(esc.calls.stopPropagation, 1)
+      assert.equal(el(cardById(inst.tree, prompt.id), 'data-pl-confirm'), undefined)
+      assert.ok(el(inst.tree, 'data-pl-dialog'), 'inner confirm cancellation keeps the dialog open')
+
+      const triggerRef = el(inst.tree, 'data-pl-launcher').props.ref
+      const before = triggerRef.current.focusCalls || 0
+      el(inst.tree, 'data-pl-dialog').props.onKeyDown(makeEvent({ key: 'Escape' }).event)
+      await settle()
+      assert.equal(el(inst.tree, 'data-pl-dialog'), undefined)
+      assert.equal(triggerRef.current.focusCalls || 0, before + 1)
+    } finally {
+      inst.unmount()
+    }
+  } finally {
+    docEnv.restore()
+  }
+})
+
+test('quick-open dialog: manual add succeeds inside the panel and keeps the dialog open', async () => {
+  const docEnv = installFakeDocument()
+  try {
+    const added = pl('p_dialog_added', {
+      body: 'Dialog manual prompt',
+      titleState: 'pending',
+      titleSource: undefined,
+      titledAt: undefined,
+      source: null,
+      createdAt: FIXED_NOW + 20,
+    })
+    const store = makeManualStore({ prompts: [] }, {
+      addPrompt: async (body, s) => {
+        s.setState({ prompts: [added], count: 1 })
+        return { ok: true, created: true, deduped: false, savedAs: 'prompt', prompt: added }
+      },
+    })
+    const inst = mount(I.PromptLibraryLauncher, { store, plSessionId: 'session-add', t: tEn })
+    try {
+      await click(el(inst.tree, 'data-pl-launcher'))
+      await click(el(inst.tree, 'data-pl-add'))
+      await change(el(inst.tree, 'data-pl-add-body'), 'Dialog manual prompt')
+      await click(el(inst.tree, 'data-pl-add-save'))
+      await settle()
+      assert.deepEqual(store.calls.addPrompt, ['Dialog manual prompt'])
+      assert.equal(el(inst.tree, 'data-pl-add-form'), undefined)
+      assert.ok(el(inst.tree, 'data-pl-dialog'), 'dialog stays open after a successful add')
+      assert.equal(textOf(el(inst.tree, 'data-pl-tab-status')), 'Prompt added to the library')
+      const card = find(inst.tree, node => node.props && node.props['data-pl-card'] === '1')
+      assert.ok(card)
+      assert.equal(card.props['data-pl-id'], 'p_dialog_added')
+      assert.ok(find(card, node => node.props && node.props['data-pl-title-pending'] === '1'))
+      assert.equal(store.getState().prompts[0].source, null)
+    } finally {
+      inst.unmount()
+    }
+  } finally {
+    docEnv.restore()
+  }
+})
+
+test('quick-open dialog: insert uses the launcher session composer, closes the dialog, and leaves composer focus intact', async () => {
+  const log = { scope: [], capture: 0, insert: [], focus: 0, submit: 0 }
+  const span = { start: 2, end: 4, draftRev: 7 }
+  const input = {
+    actions: {
+      captureInsertion() { log.capture += 1; return span },
+      insertText(text, capturedSpan) { log.insert.push({ text, span: capturedSpan }); return true },
+      submit() { log.submit += 1 },
+    },
+    focus() { log.focus += 1 },
+  }
+  const plugin = applyPlugin({
+    sessions: { scope(id) { log.scope.push(id); return { bail() { return false } } } },
+    conversation: { input: { for: () => input } },
+  })
+  const docEnv = installFakeDocument()
+  const prompt = pl('p_dialog_insert', { body: 'Insert from dialog' })
+  const store = makeManualStore({ prompts: [prompt] })
+  const entry = plugin.registered.slots.find(slot => slot.def.name === 'conversation.input.right')
+  const inst = mount(I.PromptLibraryLauncher, { store, ...entry.def.inject('session-dialog'), t: tEn })
+  try {
+    const triggerRef = el(inst.tree, 'data-pl-launcher').props.ref
+    const before = triggerRef.current.focusCalls || 0
+    await click(el(inst.tree, 'data-pl-launcher'))
+    await settle()
+    assert.ok(el(inst.tree, 'data-pl-dialog'))
+    await click(el(cardById(inst.tree, prompt.id), 'data-pl-insert'))
+    await settle(); await settle()
+    assert.deepEqual(log.scope, ['session-dialog'])
+    assert.equal(log.capture, 1)
+    assert.deepEqual(log.insert, [{ text: 'Insert from dialog', span }])
+    assert.equal(log.focus, 1, 'insertPrompt focuses the composer')
+    assert.equal(log.submit, 0, 'inserting never submits')
+    assert.equal(el(inst.tree, 'data-pl-dialog'), undefined)
+    assert.equal(triggerRef.current.focusCalls || 0, before, 'trigger focus is not restored after a successful insert')
+    assert.equal(log.focus, 1, 'composer focus is not overridden by the closing dialog')
+  } finally {
+    inst.unmount()
+    plugin.dispose()
+    docEnv.restore()
   }
 })

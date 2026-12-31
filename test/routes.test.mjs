@@ -18,10 +18,20 @@ const createTitleService = requireExport(modules, 'createTitleService')
 const createRoutes = requireExport(modules, 'createRoutes')
 const ROUTE_PREFIX = requireExport(modules, 'ROUTE_PREFIX')
 const DEFAULT_LIMITS = requireExport(modules, 'DEFAULT_LIMITS')
+const { buildSelectionSystemPrompt, createPromptSelector } = await import('../lib/selector.js')
 
 assert.equal(ROUTE_PREFIX, '/plugins/dsh-prompt-library', 'route prefix is part of the contract')
 
-async function setupRoutes(t, { limits: limitOverrides = {}, llm: llmOptions = {}, slot: slotOptions = {}, env: envOptions = {}, fileContent } = {}) {
+async function setupRoutes(t, {
+  limits: limitOverrides = {},
+  llm: llmOptions = {},
+  slot: slotOptions = {},
+  selectorSlot: selectorSlotOptions = {},
+  env: envOptions = {},
+  fileContent,
+  selector: selectorOverride,
+  withSelector = false,
+} = {}) {
   const limits = { ...DEFAULT_LIMITS, ...limitOverrides }
   const dir = await makeTempDir('dsh-prompt-library-routes-')
   const stateDir = join(dir, 'dsh-prompt-library')
@@ -32,11 +42,15 @@ async function setupRoutes(t, { limits: limitOverrides = {}, llm: llmOptions = {
   const store = createPromptStore({ stateDir, limits })
   const env = createSessionEnv(envOptions)
   const slot = createFakeSlot(slotOptions)
+  const selectorSlot = createFakeSlot(selectorSlotOptions)
   const llm = createFakeLlm(llmOptions)
   const ctx = makeCtx({ sessions: env.sessions, sessionPersistence: env.persistence, llm })
   const resolver = createMessageResolver({ ctx, limits })
   const titles = createTitleService({ ctx, slot, store, limits })
-  const routes = createRoutes({ store, titles, resolver, limits })
+  const selector = selectorOverride !== undefined
+    ? selectorOverride
+    : (withSelector ? createPromptSelector({ ctx, slot: selectorSlot, limits }) : undefined)
+  const routes = createRoutes({ store, titles, resolver, selector, limits })
   const server = await startRouteServer((req, res) => routes.handle(req, res))
   if (typeof titles.start === 'function') {
     Promise.resolve(titles.start()).catch(() => {})
@@ -48,7 +62,9 @@ async function setupRoutes(t, { limits: limitOverrides = {}, llm: llmOptions = {
   })
   const base = `${server.base}${ROUTE_PREFIX}`
   const filePath = join(stateDir, 'prompts.v1.json')
-  return { limits, dir, stateDir, filePath, store, env, slot, llm, ctx, resolver, titles, routes, server, base }
+  return {
+    limits, dir, stateDir, filePath, store, env, slot, selectorSlot, selector, llm, ctx, resolver, titles, routes, server, base,
+  }
 }
 
 const assertErrorShape = (res, code, { status, exactError } = {}) => {
@@ -83,6 +99,39 @@ const waitTitleState = async (env, predicate = null, timeoutMs = 2500) => {
   return res.json.prompts
 }
 
+const normalizedText = text => text.replace(/\r\n?/g, '\n')
+
+/** Every prompt record returned by GET /prompts and persisted on disk lacks savedAs. */
+const assertNoStoredSavedAs = async (env) => {
+  const list = await getJson(env, '/prompts')
+  assert.equal(list.status, 200)
+  for (const prompt of list.json.prompts) {
+    assert.equal(Object.hasOwn(prompt, 'savedAs'), false, 'GET /prompts records never include savedAs')
+  }
+  const disk = JSON.parse(await readFile(env.filePath, 'utf8'))
+  for (const prompt of disk.prompts) {
+    assert.equal(Object.hasOwn(prompt, 'savedAs'), false, 'stored records never include savedAs')
+  }
+}
+
+/** Fake LLM stream that dispatches selector and title calls by their purpose. */
+const purposeStreams = ({ select = 'whole', title = 'Auxiliary Title' } = {}) => ({
+  stream: ({ options }) => titleStream(options.purpose === 'prompt-extract' ? select : title),
+})
+
+/** Reply with a prompt cue and two non-prompt fenced candidates -> extraction decision 'select'. */
+const ambiguousReply = (first = 'First candidate body', second = 'Second candidate body') => [
+  'Pick one of these prompts:',
+  '',
+  '```',
+  first,
+  '```',
+  '',
+  '```',
+  second,
+  '```',
+].join('\n')
+
 test('ROUTE_PREFIX and GET /health expose the contract identity, limits and task metadata without host paths', async t => {
   assert.equal(ROUTE_PREFIX, '/plugins/dsh-prompt-library')
   const env = await setupRoutes(t)
@@ -95,12 +144,18 @@ test('ROUTE_PREFIX and GET /health expose the contract identity, limits and task
   assert.equal(res.headers.get('cross-origin-resource-policy'), 'same-origin')
   assert.deepEqual(res.json, {
     ok: true,
-    version: '0.1.0',
+    version: '0.2.0',
     storage: 'ok',
     limits: { maxPrompts: 500, maxBodyChars: 50000, maxTitleChars: 60 },
     titleTask: {
       id: 'prompt-title',
       settingsNs: 'auxiliary-model-prompt-title',
+      defaultModel: 'auxiliary',
+      defaultEffort: 'lowest',
+    },
+    selectionTask: {
+      id: 'prompt-extract',
+      settingsNs: 'auxiliary-model-prompt-extract',
       defaultModel: 'auxiliary',
       defaultEffort: 'lowest',
     },
@@ -146,7 +201,9 @@ test('POST /prompts saves a live finalized reply as a pending record, then settl
   assert.equal(res.json.ok, true)
   assert.equal(res.json.created, true)
   assert.equal(res.json.deduped, false)
+  assert.equal(res.json.savedAs, 'full-reply', 'plain prose reply is stored whole')
   const prompt = res.json.prompt
+  assert.equal(Object.hasOwn(prompt, 'savedAs'), false, 'savedAs is a response-only field')
   assert.match(prompt.id, /^p_[0-9a-f-]{36}$/)
   assert.equal(prompt.body, 'First Second.')
   assert.equal(prompt.bodyHash, sha256('First Second.'))
@@ -172,6 +229,7 @@ test('POST /prompts saves a live finalized reply as a pending record, then settl
   assert.equal(onDiskPending.prompts.length, 1)
   assert.equal(onDiskPending.prompts[0].id, prompt.id)
   assert.equal(onDiskPending.prompts[0].titleState, 'pending', 'record is durable before the async title job settles')
+  assert.equal(Object.hasOwn(onDiskPending.prompts[0], 'savedAs'), false, 'savedAs is never persisted')
 
   gate.resolve()
   const [settled] = await waitTitleState(env)
@@ -182,6 +240,7 @@ test('POST /prompts saves a live finalized reply as a pending record, then settl
   assert.ok(Number.isSafeInteger(settled.titledAt) && settled.titledAt >= settled.createdAt)
   assert.equal(settled.createdAt, prompt.createdAt)
   assert.equal(settled.body, prompt.body)
+  await assertNoStoredSavedAs(env)
 
   // The auxiliary call shape: slot.resolve -> prepareCall -> stream with purpose 'prompt-title'.
   assert.equal(env.slot.record.resolves.length, 1)
@@ -208,6 +267,7 @@ test('stored sessions are read through persistence.stat with eventCount when no 
   })
   const res = await postJson(env, '/prompts', { sessionId: 'session-stored-1', messageId: 'msg-stored-1' })
   assert.equal(res.status, 201, res.text)
+  assert.equal(res.json.savedAs, 'full-reply')
   assert.equal(res.json.prompt.body, 'Stored reply. Tail')
   assert.equal(env.env.calls.flush.length, 0)
   assert.deepEqual(env.env.calls.stat, ['session-stored-1'])
@@ -223,6 +283,7 @@ test('saving an existing body dedupes with HTTP 200, performs no write and does 
   })
   const first = await postJson(env, '/prompts', { sessionId: 'session-dup', messageId: 'msg-dup' })
   assert.equal(first.status, 201)
+  assert.equal(first.json.savedAs, 'full-reply')
   await waitTitleState(env)
   const fileBefore = await readFile(env.filePath, 'utf8')
   const readyBefore = (await getJson(env, '/prompts')).json.prompts[0]
@@ -234,6 +295,7 @@ test('saving an existing body dedupes with HTTP 200, performs no write and does 
   assert.equal(second.json.ok, true)
   assert.equal(second.json.created, false)
   assert.equal(second.json.deduped, true)
+  assert.equal(second.json.savedAs, 'full-reply', 'a deduped reply still reports how this request resolved')
   assert.equal(second.json.prompt.id, first.json.prompt.id)
   assert.equal(second.json.prompt.titleState, 'ready')
   assert.equal(second.json.prompt.titledAt, readyBefore.titledAt)
@@ -245,20 +307,26 @@ test('saving an existing body dedupes with HTTP 200, performs no write and does 
   const viaBlock = await postJson(env, '/prompts', { sessionId: 'session-other', block: { lang: 'prompt', code: 'Dedupe me please.\r\n' } })
   // note: trailing \n makes this body different; the identical one dedupes
   assert.equal(viaBlock.status, 201)
+  assert.equal(viaBlock.json.savedAs, 'prompt', 'block saves report savedAs prompt')
   const exact = await postJson(env, '/prompts', { sessionId: 'session-other', block: { lang: 'prompt', code: 'Dedupe me please.' } })
   assert.equal(exact.status, 200, exact.text)
   assert.equal(exact.json.deduped, true)
+  assert.equal(exact.json.savedAs, 'prompt')
   assert.equal(exact.json.prompt.id, first.json.prompt.id)
+  await assertNoStoredSavedAs(env)
 })
 
 test('POST /prompts block shape validates lang, code and keys and stores normalized block source', async t => {
   const env = await setupRoutes(t)
   const ok = await postJson(env, '/prompts', { sessionId: 'session-block-1', block: { lang: ' Prompt ', code: 'Line A\r\nLine B' } })
   assert.equal(ok.status, 201, ok.text)
+  assert.equal(ok.json.savedAs, 'prompt')
+  assert.equal(Object.hasOwn(ok.json.prompt, 'savedAs'), false)
   assert.equal(ok.json.prompt.body, 'Line A\nLine B')
   assert.equal(ok.json.prompt.bodyHash, sha256('Line A\nLine B'))
   assert.deepEqual(ok.json.prompt.source, { kind: 'block', sessionId: 'session-block-1', lang: 'prompt' })
   await waitTitleState(env)
+  await assertNoStoredSavedAs(env)
 
   const badLang = await postJson(env, '/prompts', { sessionId: 's1', block: { lang: 'markdown', code: 'x' } })
   assertErrorShape(badLang, 'invalid-block', { status: 422, exactError: 'Only fenced prompt blocks can be saved directly.' })
@@ -299,6 +367,7 @@ test('deduping a still-pending prompt ensures its title job is queued again with
   })
   const created = await postJson(env, '/prompts', { sessionId: 's-dedupe-pending', block: { lang: 'prompt', code: 'Pending dedupe target' } })
   assert.equal(created.status, 201, created.text)
+  assert.equal(created.json.savedAs, 'prompt')
   const id = created.json.prompt.id
   await started.promise
 
@@ -315,6 +384,7 @@ test('deduping a still-pending prompt ensures its title job is queued again with
   assert.equal(deduped.status, 200, deduped.text)
   assert.equal(deduped.json.deduped, true)
   assert.equal(deduped.json.created, false)
+  assert.equal(deduped.json.savedAs, 'prompt')
   assert.equal(deduped.json.prompt.id, id)
   assert.equal(deduped.json.prompt.titleState, 'pending')
 
@@ -326,32 +396,385 @@ test('deduping a still-pending prompt ensures its title job is queued again with
   assert.notEqual(await readFile(env.filePath, 'utf8'), fileBefore, 'the title settlement wrote the record')
 })
 
-test('single-fenced replies are unwrapped while prose or multiple fences are stored whole', async t => {
+test('single-fenced replies and explicit prompt fences amid prose extract prompt bodies with savedAs prompt', async t => {
   const events = [
     assistantEvent(1, 'msg-fence', [textBlock('```prompt\nHello prompt\n```')]),
     assistantEvent(2, 'msg-multi', [textBlock('Intro\n```prompt\nOne\n```\nOutro')]),
     assistantEvent(3, 'msg-tilde', [textBlock('\r\n~~~prompt\r\nTilde body\r\n~~~\r\n')]),
+    assistantEvent(4, 'msg-prose-fences', [textBlock(
+      'Here is the finished prompt:\n\n```prompt\nFenced prompt body\n```\n\n```js\nconsole.log(1)\n```\n\nThanks!',
+    )]),
   ]
-  const env = await setupRoutes(t, { env: { live: { 'session-fence': { id: 'session-fence', seq: 3 } }, logs: { 'session-fence': events } } })
+  const env = await setupRoutes(t, {
+    env: { live: { 'session-fence': { id: 'session-fence', seq: events.length } }, logs: { 'session-fence': events } },
+  })
   for (const [messageId, expected] of [
     ['msg-fence', 'Hello prompt'],
-    ['msg-multi', 'Intro\n```prompt\nOne\n```\nOutro'],
+    ['msg-multi', 'One'],
     ['msg-tilde', 'Tilde body'],
+    ['msg-prose-fences', 'Fenced prompt body'],
   ]) {
     const res = await postJson(env, '/prompts', { sessionId: 'session-fence', messageId })
     assert.equal(res.status, 201, res.text)
     assert.equal(res.json.prompt.body, expected, messageId)
+    assert.equal(res.json.savedAs, 'prompt', messageId)
+    assert.equal(Object.hasOwn(res.json.prompt, 'savedAs'), false, messageId)
   }
   await waitTitleState(env)
+  await assertNoStoredSavedAs(env)
+})
+
+test('prompt-labelled sections in a message reply extract the prompt body deterministically', async t => {
+  const events = [
+    assistantEvent(1, 'msg-labeled-heading', [textBlock(
+      'Here you go.\n\n## Prompt\nWrite a haiku about rain.\n\n## Notes\nThis stays out.',
+    )]),
+    assistantEvent(2, 'msg-labeled-bold', [textBlock(
+      'Sure — try this:\n\n**Prompt:**\nDraft a release note for version two.',
+    )]),
+  ]
+  const env = await setupRoutes(t, {
+    env: { live: { 'session-label': { id: 'session-label', seq: events.length } }, logs: { 'session-label': events } },
+  })
+  for (const [messageId, expected] of [
+    ['msg-labeled-heading', 'Write a haiku about rain.'],
+    ['msg-labeled-bold', 'Draft a release note for version two.'],
+  ]) {
+    const res = await postJson(env, '/prompts', { sessionId: 'session-label', messageId })
+    assert.equal(res.status, 201, res.text)
+    assert.equal(res.json.prompt.body, expected, messageId)
+    assert.equal(res.json.savedAs, 'prompt', messageId)
+    assert.equal(Object.hasOwn(res.json.prompt, 'savedAs'), false, messageId)
+  }
+  await waitTitleState(env)
+  await assertNoStoredSavedAs(env)
+})
+
+test('ambiguous prompts call the selector and save the local candidate body for a matched id with savedAs prompt', async t => {
+  const reply = ambiguousReply('First candidate body', 'Second candidate body')
+  const env = await setupRoutes(t, {
+    withSelector: true,
+    llm: purposeStreams({ select: 'c2', title: 'Selected Candidate Title' }),
+    env: {
+      live: { 'session-select': { id: 'session-select', seq: 1 } },
+      logs: { 'session-select': [assistantEvent(1, 'msg-select', [textBlock(reply)])] },
+    },
+  })
+  const res = await postJson(env, '/prompts', { sessionId: 'session-select', messageId: 'msg-select' })
+  assert.equal(res.status, 201, res.text)
+  assert.equal(res.json.created, true)
+  assert.equal(res.json.savedAs, 'prompt')
+  assert.equal(res.json.prompt.body, 'Second candidate body')
+  assert.equal(res.json.prompt.bodyHash, sha256('Second candidate body'))
+  assert.equal(Object.hasOwn(res.json.prompt, 'savedAs'), false)
+  assert.deepEqual(res.json.prompt.source, { kind: 'message', sessionId: 'session-select', messageId: 'msg-select' })
+
+  // Selector call shape: its own slot, prompt-extract purpose, marker user text and limit.
+  assert.equal(env.selectorSlot.record.resolves.length, 1)
+  assert.equal(env.selectorSlot.record.resolves[0].primary, undefined)
+  assert.equal(env.slot.record.resolves.length, 1, 'the title job uses the title slot only')
+  assert.equal(env.llm.record.prepares[0].params.maxTokens, DEFAULT_LIMITS.selectorMaxTokens)
+  const selectorStream = env.llm.record.streams.find(stream => stream.options.purpose === 'prompt-extract')
+  assert.ok(selectorStream, 'selector stream ran')
+  assert.equal(selectorStream.options.system, buildSelectionSystemPrompt())
+  const selectorText = selectorStream.options.messages[0].content[0].text
+  assert.ok(selectorText.startsWith('PROMPT_SELECTION_CANDIDATES\n\n'))
+  assert.ok(selectorText.includes('[c1]\nFirst candidate body'))
+  assert.ok(selectorText.includes('[c2]\nSecond candidate body'))
+
+  const [settled] = await waitTitleState(env)
+  assert.equal(settled.id, res.json.prompt.id)
+  assert.equal(settled.titleState, 'ready')
+  assert.equal(settled.title, 'Selected Candidate Title')
+  assert.equal(settled.body, 'Second candidate body')
+  await assertNoStoredSavedAs(env)
+})
+
+test('a selector whole decision saves the whole normalized reply with savedAs full-reply', async t => {
+  const reply = ambiguousReply('First candidate body', 'Second candidate body').replace(/\n/g, '\r\n')
+  const expected = normalizedText(reply)
+  const env = await setupRoutes(t, {
+    withSelector: true,
+    llm: purposeStreams({ select: 'whole', title: 'Whole Reply Title' }),
+    env: {
+      live: { 'session-select-whole': { id: 'session-select-whole', seq: 1 } },
+      logs: { 'session-select-whole': [assistantEvent(1, 'msg-select-whole', [textBlock(reply)])] },
+    },
+  })
+  const res = await postJson(env, '/prompts', { sessionId: 'session-select-whole', messageId: 'msg-select-whole' })
+  assert.equal(res.status, 201, res.text)
+  assert.equal(res.json.savedAs, 'full-reply')
+  assert.equal(res.json.prompt.body, expected)
+  assert.equal(Object.hasOwn(res.json.prompt, 'savedAs'), false)
+  assert.equal(env.selectorSlot.record.resolves.length, 1)
+  assert.ok(env.llm.record.streams.some(stream => stream.options.purpose === 'prompt-extract'))
+  const [settled] = await waitTitleState(env)
+  assert.equal(settled.titleState, 'ready')
+  assert.equal(settled.title, 'Whole Reply Title')
+  assert.equal(settled.body, expected)
+  await assertNoStoredSavedAs(env)
+})
+
+test('selector invalid ids, invalid outcomes, throws and missing results fall back to the whole reply', async t => {
+  const outcomes = [
+    { kind: 'whole', reason: 'model selected whole' },
+    { kind: 'candidate', id: 'c99' },
+    { kind: 'invalid', reason: 'not accepted' },
+    undefined,
+    new Error('selector sync throw'),
+    { reject: 'selector async throw' },
+  ]
+  const calls = []
+  const selector = {
+    select(candidates) {
+      calls.push(candidates.map(candidate => candidate.id))
+      const outcome = outcomes[calls.length - 1]
+      if (outcome instanceof Error) throw outcome
+      if (outcome !== null && typeof outcome === 'object' && typeof outcome.reject === 'string') {
+        return Promise.reject(new Error(outcome.reject))
+      }
+      return Promise.resolve(outcome)
+    },
+  }
+  const replies = outcomes.map((_, index) => ambiguousReply(`Candidate ${index} alpha`, `Candidate ${index} beta`))
+  const events = replies.map((reply, index) => assistantEvent(index + 1, `msg-fallback-${index}`, [textBlock(reply)]))
+  const sessionId = 'session-fallback'
+  const env = await setupRoutes(t, {
+    selector,
+    env: { live: { [sessionId]: { id: sessionId, seq: events.length } }, logs: { [sessionId]: events } },
+  })
+  for (let index = 0; index < replies.length; index += 1) {
+    const res = await postJson(env, '/prompts', { sessionId, messageId: `msg-fallback-${index}` })
+    assert.equal(res.status, 201, res.text)
+    assert.equal(res.json.savedAs, 'full-reply', `outcome ${index}`)
+    assert.equal(res.json.prompt.body, normalizedText(replies[index]), `outcome ${index}`)
+    assert.equal(Object.hasOwn(res.json.prompt, 'savedAs'), false)
+  }
+  assert.deepEqual(calls, outcomes.map(() => ['c1', 'c2']), 'selector receives only local candidates c1/c2')
+  assert.equal(env.slot.record.resolves.length, replies.length, 'each saved prompt still gets a title job')
+  await waitTitleState(env)
+  await assertNoStoredSavedAs(env)
+})
+
+test('selector candidate outcomes map the id to the local candidate body and ignore any model-supplied text', async t => {
+  const reply = ambiguousReply('Local first body', 'Local second body')
+  const selector = {
+    async select() {
+      return { kind: 'candidate', id: 'c1', body: 'MODEL WRITTEN PROMPT TEXT' }
+    },
+  }
+  const env = await setupRoutes(t, {
+    selector,
+    env: {
+      live: { 'session-select-local': { id: 'session-select-local', seq: 1 } },
+      logs: { 'session-select-local': [assistantEvent(1, 'msg-select-local', [textBlock(reply)])] },
+    },
+  })
+  const res = await postJson(env, '/prompts', { sessionId: 'session-select-local', messageId: 'msg-select-local' })
+  assert.equal(res.status, 201, res.text)
+  assert.equal(res.json.savedAs, 'prompt')
+  assert.equal(res.json.prompt.body, 'Local first body')
+  assert.ok(!res.json.prompt.body.includes('MODEL WRITTEN'))
+  await waitTitleState(env)
+  await assertNoStoredSavedAs(env)
+})
+
+test('ambiguous prompts without a selector save the whole normalized reply with savedAs full-reply', async t => {
+  const reply = ambiguousReply('No selector first', 'No selector second').replace(/\n/g, '\r\n')
+  const env = await setupRoutes(t, {
+    env: {
+      live: { 'session-no-selector': { id: 'session-no-selector', seq: 1 } },
+      logs: { 'session-no-selector': [assistantEvent(1, 'msg-no-selector', [textBlock(reply)])] },
+    },
+  })
+  const res = await postJson(env, '/prompts', { sessionId: 'session-no-selector', messageId: 'msg-no-selector' })
+  assert.equal(res.status, 201, res.text)
+  assert.equal(res.json.savedAs, 'full-reply')
+  assert.equal(res.json.prompt.body, normalizedText(reply))
+  assert.equal(env.selectorSlot.record.resolves.length, 0)
+  assert.equal(env.llm.record.streams.filter(stream => stream.options.purpose === 'prompt-extract').length, 0)
+  await waitTitleState(env)
+  await assertNoStoredSavedAs(env)
+})
+
+test('a selector timeout falls back to the whole reply without failing the save', async t => {
+  const gate = deferred()
+  const reply = ambiguousReply('Timeout first', 'Timeout second')
+  const env = await setupRoutes(t, {
+    withSelector: true,
+    limits: { selectorTimeoutMs: 30 },
+    llm: {
+      stream: ({ options }) => options.purpose === 'prompt-extract'
+        ? gatedTextStream('', gate)
+        : titleStream('Timeout Fallback Title'),
+    },
+    env: {
+      live: { 'session-select-timeout': { id: 'session-select-timeout', seq: 1 } },
+      logs: { 'session-select-timeout': [assistantEvent(1, 'msg-select-timeout', [textBlock(reply)])] },
+    },
+  })
+  const res = await postJson(env, '/prompts', { sessionId: 'session-select-timeout', messageId: 'msg-select-timeout' })
+  gate.resolve()
+  assert.equal(res.status, 201, res.text)
+  assert.equal(res.json.savedAs, 'full-reply')
+  assert.equal(res.json.prompt.body, reply)
+  assert.equal(env.llm.record.prepares[0].params.maxTokens, DEFAULT_LIMITS.selectorMaxTokens)
+  assert.equal(env.llm.record.streams[0].options.purpose, 'prompt-extract')
+  const [settled] = await waitTitleState(env)
+  assert.equal(settled.titleState, 'ready')
+  assert.equal(settled.title, 'Timeout Fallback Title')
+  await assertNoStoredSavedAs(env)
+})
+
+test('POST /prompts {body} creates a manual prompt with source null, schedules its title and reports savedAs prompt', async t => {
+  const gate = deferred()
+  const env = await setupRoutes(t, {
+    llm: { stream: () => gatedTextStream('Manual Prompt Title', gate) },
+  })
+  const res = await postJson(env, '/prompts', { body: 'Manual prompt body\r\nsecond line' })
+  assert.equal(res.status, 201, res.text)
+  assert.equal(res.json.ok, true)
+  assert.equal(res.json.created, true)
+  assert.equal(res.json.deduped, false)
+  assert.equal(res.json.savedAs, 'prompt')
+  const prompt = res.json.prompt
+  assert.match(prompt.id, /^p_[0-9a-f-]{36}$/)
+  assert.equal(prompt.body, 'Manual prompt body\nsecond line')
+  assert.equal(prompt.bodyHash, sha256('Manual prompt body\nsecond line'))
+  assert.equal(prompt.source, null)
+  assert.equal(prompt.titleState, 'pending')
+  assert.ok(typeof prompt.title === 'string' && prompt.title.trim().length > 0 && Array.from(prompt.title).length <= 60)
+  assert.equal(Object.hasOwn(prompt, 'savedAs'), false)
+  assert.deepEqual(findPathLeaks(res.json), [])
+
+  const onDiskPending = JSON.parse(await readFile(env.filePath, 'utf8'))
+  assert.equal(onDiskPending.prompts.length, 1)
+  assert.equal(onDiskPending.prompts[0].source, null)
+  assert.equal(onDiskPending.prompts[0].titleState, 'pending')
+  assert.equal(Object.hasOwn(onDiskPending.prompts[0], 'savedAs'), false)
+
+  gate.resolve()
+  const [settled] = await waitTitleState(env)
+  assert.equal(settled.id, prompt.id)
+  assert.equal(settled.titleState, 'ready')
+  assert.equal(settled.titleSource, 'auxiliary')
+  assert.equal(settled.title, 'Manual Prompt Title')
+  assert.equal(settled.source, null)
+  assert.equal(env.slot.record.resolves.length, 1)
+  assert.equal(env.llm.record.streams[0].options.purpose, 'prompt-title')
+  await assertNoStoredSavedAs(env)
+})
+
+test('manual add duplicates return 409 duplicate with existingId and perform no write or title reset', async t => {
+  const env = await setupRoutes(t, { llm: { title: 'Original Manual Title' } })
+  const created = await postJson(env, '/prompts', { body: 'Existing manual\r\nbody' })
+  assert.equal(created.status, 201, created.text)
+  const id = created.json.prompt.id
+  await waitTitleState(env)
+  const ready = (await getJson(env, '/prompts')).json.prompts.find(prompt => prompt.id === id)
+  assert.equal(ready.titleState, 'ready')
+  const fileBefore = await readFile(env.filePath, 'utf8')
+  const resolvesBefore = env.slot.record.resolves.length
+
+  for (const dupBody of ['Existing manual\nbody', 'Existing manual\r\nbody']) {
+    const dup = await postJson(env, '/prompts', { body: dupBody })
+    assert.equal(dup.status, 409, dup.text)
+    assert.deepEqual(dup.json, {
+      ok: false,
+      code: 'duplicate',
+      error: 'That prompt already exists in the library.',
+      existingId: id,
+    })
+  }
+  assert.equal(await readFile(env.filePath, 'utf8'), fileBefore, 'duplicate manual add performs no write')
+  assert.equal(env.slot.record.resolves.length, resolvesBefore, 'duplicate manual add does not reset or reschedule the title')
+  const after = (await getJson(env, '/prompts')).json.prompts.find(prompt => prompt.id === id)
+  assert.equal(after.titleState, 'ready')
+  assert.equal(after.titledAt, ready.titledAt)
+  assert.equal(after.updatedAt, ready.updatedAt)
+
+  // Manual add dedupes against a prompt saved from a block as well.
+  const block = await postJson(env, '/prompts', { sessionId: 'session-manual-dup', block: { lang: 'prompt', code: 'Block-origin body' } })
+  assert.equal(block.status, 201, block.text)
+  await waitTitleState(env)
+  const blockId = block.json.prompt.id
+  const fileAfterBlock = await readFile(env.filePath, 'utf8')
+  const resolvesAfterBlock = env.slot.record.resolves.length
+  const dupBlock = await postJson(env, '/prompts', { body: 'Block-origin body' })
+  assert.equal(dupBlock.status, 409, dupBlock.text)
+  assert.deepEqual(dupBlock.json, {
+    ok: false,
+    code: 'duplicate',
+    error: 'That prompt already exists in the library.',
+    existingId: blockId,
+  })
+  assert.equal(await readFile(env.filePath, 'utf8'), fileAfterBlock)
+  assert.equal(env.slot.record.resolves.length, resolvesAfterBlock)
+})
+
+test('manual add enforces strict shape, empty-body, body-too-long, maxPrompts, content type and request size', async t => {
+  const env = await setupRoutes(t, { limits: { maxBodyChars: 20, maxPrompts: 2 } })
+  const invalidBodies = [
+    {},
+    { body: 12 },
+    { body: null },
+    { body: true },
+    { body: ['x'] },
+    { body: { text: 'x' } },
+    { body: 'x', extra: 1 },
+    { body: 'x', sessionId: 's1' },
+    { body: 'x', block: { lang: 'prompt', code: 'y' } },
+    { sessionId: 's1', messageId: 'm1', body: 'x' },
+    { title: 'typed title' },
+  ]
+  for (const payload of invalidBodies) {
+    const res = await postJson(env, '/prompts', payload)
+    assertErrorShape(res, 'invalid-request', { status: 400 })
+  }
+  assert.equal(existsSync(env.filePath), false, 'rejected shapes write nothing')
+
+  for (const blank of ['', ' \n\t ']) {
+    const res = await postJson(env, '/prompts', { body: blank })
+    assertErrorShape(res, 'empty-body', { status: 422, exactError: 'The prompt body cannot be empty.' })
+  }
+  assert.equal(existsSync(env.filePath), false, 'blank manual adds write nothing')
+
+  const tooLong = await postJson(env, '/prompts', { body: 'x'.repeat(21) })
+  assertErrorShape(tooLong, 'body-too-long', { status: 413, exactError: 'Prompt body exceeds 20 characters.' })
+  assert.equal(existsSync(env.filePath), false, 'over-limit manual adds write nothing')
+
+  const noType = await httpJson(env.base + '/prompts', { method: 'POST', raw: JSON.stringify({ body: 'Manual A' }) })
+  assertErrorShape(noType, 'unsupported-media-type', { status: 415 })
+  const tooBig = await httpJson(env.base + '/prompts', {
+    method: 'POST',
+    raw: JSON.stringify({ body: 'x'.repeat(DEFAULT_LIMITS.requestBodyBytes) }),
+    headers: { 'Content-Type': 'application/json' },
+  })
+  assertErrorShape(tooBig, 'request-too-large', { status: 413 })
+  assert.equal(existsSync(env.filePath), false, 'rejected transport requests write nothing')
+
+  const first = await postJson(env, '/prompts', { body: 'Manual A' })
+  assert.equal(first.status, 201, first.text)
+  assert.equal(first.json.savedAs, 'prompt')
+  const second = await postJson(env, '/prompts', { body: 'Manual B' })
+  assert.equal(second.status, 201, second.text)
+  const third = await postJson(env, '/prompts', { body: 'Manual C' })
+  assertErrorShape(third, 'limit-reached', { status: 409, exactError: 'Prompt Library is full (2 prompts).' })
+  const dupAtLimit = await postJson(env, '/prompts', { body: 'Manual A' })
+  assertErrorShape(dupAtLimit, 'duplicate', { status: 409, exactError: 'That prompt already exists in the library.' })
+  assert.equal(dupAtLimit.json.existingId, first.json.prompt.id)
+  await waitTitleState(env)
+  await assertNoStoredSavedAs(env)
 })
 
 test('POST /prompts reports missing, empty and malformed message saves with the contract statuses', async t => {
   const events = [
     assistantEvent(1, 'msg-empty', [textBlock('   \n\t ')]),
     assistantEvent(2, 'msg-reasoning-only', [{ type: 'reasoning', text: 'thinking' }]),
-    { type: 'user/message', seq: 3, data: { message: { id: 'user-as-assistant', content: [textBlock('nope')] } } },
+    assistantEvent(3, 'msg-fence-blank', [textBlock('```prompt\n   \n```')]),
+    { type: 'user/message', seq: 4, data: { message: { id: 'user-as-assistant', content: [textBlock('nope')] } } },
   ]
-  const env = await setupRoutes(t, { env: { live: { 'session-errors': { id: 'session-errors', seq: 3 } }, logs: { 'session-errors': events } } })
+  const env = await setupRoutes(t, { env: { live: { 'session-errors': { id: 'session-errors', seq: 4 } }, logs: { 'session-errors': events } } })
 
   const missingMessage = await postJson(env, '/prompts', { sessionId: 'session-errors', messageId: 'msg-nope' })
   assertErrorShape(missingMessage, 'message-not-found', { status: 404, exactError: 'That reply is no longer available to save.' })
@@ -364,6 +787,9 @@ test('POST /prompts reports missing, empty and malformed message saves with the 
 
   const reasoningOnly = await postJson(env, '/prompts', { sessionId: 'session-errors', messageId: 'msg-reasoning-only' })
   assertErrorShape(reasoningOnly, 'empty-message', { status: 422 })
+
+  const blankExtraction = await postJson(env, '/prompts', { sessionId: 'session-errors', messageId: 'msg-fence-blank' })
+  assertErrorShape(blankExtraction, 'empty-body', { status: 422, exactError: 'The prompt body cannot be empty.' })
 
   const userEvent = await postJson(env, '/prompts', { sessionId: 'session-errors', messageId: 'user-as-assistant' })
   assertErrorShape(userEvent, 'message-not-found', { status: 404 })
@@ -637,6 +1063,8 @@ test('a corrupt store is refused with 409 store-corrupt from every data route, n
   for (const [res, label] of [
     [await getJson(env, '/prompts'), 'GET /prompts'],
     [await postJson(env, '/prompts', { sessionId: 's1', block: { lang: 'prompt', code: 'x' } }), 'POST /prompts'],
+    [await postJson(env, '/prompts', { body: 'Manual prompt against a corrupt store' }), 'POST /prompts manual'],
+    [await postJson(env, '/prompts', { body: '   ' }), 'POST /prompts manual blank after load'],
     [await patchJson(env, `/prompts/${validId}`, { body: 'new body' }), 'PATCH'],
     [await deleteJson(env, `/prompts/${validId}`), 'DELETE'],
     [await postJson(env, `/prompts/${validId}/title`, {}), 'title regenerate'],
@@ -650,6 +1078,10 @@ test('a corrupt store is refused with 409 store-corrupt from every data route, n
   assertErrorShape(badType, 'unsupported-media-type', { status: 415 })
   const badShape = await postJson(env, '/prompts', { sessionId: '../bad', messageId: 'm' })
   assertErrorShape(badShape, 'invalid-request', { status: 400 })
+  const badManualType = await postJson(env, '/prompts', { body: 12 })
+  assertErrorShape(badManualType, 'invalid-request', { status: 400 })
+  const badManualExtra = await postJson(env, '/prompts', { body: 'x', extra: true })
+  assertErrorShape(badManualExtra, 'invalid-request', { status: 400 })
 
   assert.equal(await readFile(env.filePath, 'utf8'), corrupt, 'corrupt bytes must never be overwritten or repaired automatically')
 })
