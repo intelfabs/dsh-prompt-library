@@ -1,9 +1,20 @@
 {
-  "name": "dsh-prompt-library",
+  "name": "@intelfabs/dsh-prompt-library",
   "version": "0.2.0",
   "private": false,
   "description": "Save extracted prompts or full replies to a searchable Prompt Library in one click, add prompts manually, quick-open from the composer, and auto-title with DSH auxiliary-model tasks.",
   "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/intelfabs/dsh-prompt-library.git"
+  },
+  "homepage": "https://github.com/intelfabs/dsh-prompt-library#readme",
+  "bugs": {
+    "url": "https://github.com/intelfabs/dsh-prompt-library/issues"
+  },
   "type": "module",
   "main": "index.js",
   "exports": {

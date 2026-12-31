@@ -9,6 +9,8 @@ edits, or generates a title by hand.
 
 Targets **DeepSeek Harness 0.4.x** only.
 
+Published on npm as **`@intelfabs/dsh-prompt-library`**.
+
 ## What it does
 
 - **One-click save with honest extraction.** Every finalized assistant reply
@@ -124,14 +126,20 @@ Targets **DeepSeek Harness 0.4.x** only.
 ### CLI
 
 ```sh
-dsh plugin --profile <name> add ./dsh-prompt-library-0.2.0.tgz
+dsh plugin --profile <name> add @intelfabs/dsh-prompt-library
+```
+
+Or install a local tarball:
+
+```sh
+dsh plugin --profile <name> add ./intelfabs-dsh-prompt-library-0.2.0.tgz
 ```
 
 For example, from the folder containing this package:
 
 ```sh
 npm pack
-dsh plugin --profile web add ./dsh-prompt-library-0.2.0.tgz
+dsh plugin --profile web add ./intelfabs-dsh-prompt-library-0.2.0.tgz
 ```
 
 After installation, reload the page. If DSH reports `restart-required`,
@@ -140,7 +148,7 @@ restart that surface once.
 To remove the plugin:
 
 ```sh
-dsh plugin --profile <name> remove dsh-prompt-library
+dsh plugin --profile <name> remove @intelfabs/dsh-prompt-library
 ```
 
 Saved prompts stay at `$DSH_HOME/dsh-prompt-library/prompts.v1.json` and are

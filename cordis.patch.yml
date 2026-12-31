@@ -1,6 +1,6 @@
 - insert:
     - id: dsh-prompt-library
-      name: dsh-prompt-library
+      name: '@intelfabs/dsh-prompt-library'
       config: {}
     - id: auxiliary-model-prompt-title
       name: '@deepseek-ai/dsh-auxiliary-model/slot'

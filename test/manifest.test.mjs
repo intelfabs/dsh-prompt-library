@@ -10,7 +10,7 @@ const json = async name => JSON.parse(await read(name))
 
 test('package.json declares the v0.2 identity, 0.4.x-only compatibility and optional runtime peers', async () => {
   const pkg = await json('package.json')
-  assert.equal(pkg.name, 'dsh-prompt-library')
+  assert.equal(pkg.name, '@intelfabs/dsh-prompt-library')
   assert.equal(pkg.version, '0.2.0')
   assert.equal(pkg.type, 'module')
   assert.equal(pkg.main, 'index.js')
@@ -88,7 +88,7 @@ test('cordis.patch.yml inserts the plugin row and both auxiliary-model slot rows
     'auxiliary-model-prompt-title',
     'auxiliary-model-prompt-extract',
   ])
-  assert.equal(rows[0].name, 'dsh-prompt-library')
+  assert.equal(rows[0].name, '@intelfabs/dsh-prompt-library')
   assert.equal(rows[0].config, '{}')
   assert.equal(rows[1].name, '@deepseek-ai/dsh-auxiliary-model/slot')
   assert.equal(rows[1].config, undefined, 'slot row omits config (walk defaults)')
