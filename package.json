@@ -1,6 +1,6 @@
 {
   "name": "@intelfabs/dsh-prompt-library",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "private": false,
   "description": "Save extracted prompts or full replies to a searchable Prompt Library in one click, add prompts manually, quick-open from the composer, and auto-title with DSH auxiliary-model tasks.",
   "license": "MIT",

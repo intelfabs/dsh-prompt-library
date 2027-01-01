@@ -158,6 +158,217 @@ test('a prompt section body that is one fenced block is unwrapped', () => {
   assertExtracted(extractReply(reply), 'Wrapped body\n  indented line', 'prompt-section')
 })
 
+test('a bold Prompt label with a text fence extracts only the inner prompt and drops the How to use it explanation', () => {
+  const prompt = 'You are an experienced project manager and editor. Turn the raw meeting notes below into a concise, accurate project update.'
+  const reply = [
+    '**Prompt**',
+    '',
+    '```text',
+    prompt,
+    '```',
+    '',
+    '**How to use it**',
+    '',
+    'Fill in the project name, period, audience, and word limit, then paste your notes inside the tags.',
+  ].join('\n')
+  const result = extractReply(reply)
+  assertExtracted(result, prompt, 'prompt-section')
+  assert.ok(!result.body.includes('```'))
+  assert.ok(!result.body.includes('How to use it'))
+  assert.ok(!result.body.includes('Fill in the project name'))
+  assert.equal(result.normalized, reply)
+})
+
+test('a fence-scoped labelled prompt drops a plain trailing explanation and preserves inner formatting', () => {
+  const reply = [
+    '**Prompt**',
+    '',
+    '  ```markdown',
+    '  First line.',
+    '    Indented line.',
+    '',
+    '  **Bold** stays.',
+    '  ```',
+    '',
+    'Paste your notes here.',
+    'More explanation.',
+  ].join('\r\n')
+  assertExtracted(
+    extractReply(reply),
+    'First line.\n  Indented line.\n\n**Bold** stays.',
+    'prompt-section',
+  )
+
+  const tilde = [
+    '**Prompt:**',
+    '',
+    '~~~ markdown',
+    'Tilde body.',
+    '  Deeper indent.',
+    '~~~',
+    '',
+    'Explanation after.',
+  ].join('\n')
+  assertExtracted(extractReply(tilde), 'Tilde body.\n  Deeper indent.', 'prompt-section')
+})
+
+test('an ATX prompt heading followed by a closed fence ignores trailing explanation', () => {
+  const reply = [
+    '## Prompt',
+    '',
+    '```text',
+    'Do the thing.',
+    '```',
+    '',
+    'Paste your notes here.',
+  ].join('\n')
+  assertExtracted(extractReply(reply), 'Do the thing.', 'prompt-section')
+})
+
+test('a fence-scoped labelled prompt keeps bold Markdown and bold pseudo-headings inside the fence', () => {
+  const body = [
+    '**Rules**',
+    'Keep **every** word and *italics*.',
+    '**How to use it**',
+    'Still inside the prompt.',
+  ].join('\n')
+  const reply = [
+    '**Prompt**',
+    '',
+    '```markdown',
+    body,
+    '```',
+    '',
+    '**How to use it**',
+    '',
+    'Fill this in outside.',
+  ].join('\n')
+  assertExtracted(extractReply(reply), body, 'prompt-section')
+})
+
+test('unfenced labelled prose is preserved while standalone strong-only explanation headings close a non-ATX section', () => {
+  const prose = [
+    'Prompt:',
+    'You are a careful editor.',
+    'Keep the response concise.',
+  ].join('\n')
+  assertExtracted(
+    extractReply(prose),
+    'You are a careful editor.\nKeep the response concise.',
+    'prompt-section',
+  )
+
+  for (const heading of ['**How to use it**', '**Explanation**', '**Notes**', '__How to use it__']) {
+    const reply = [
+      '**Prompt**',
+      'Write a careful summary.',
+      'Keep it short.',
+      heading,
+      'Paste your notes here.',
+    ].join('\n')
+    assertExtracted(
+      extractReply(reply),
+      'Write a careful summary.\nKeep it short.',
+      'prompt-section',
+    )
+  }
+})
+
+test('inline bold and ordinary bold formatting do not become section boundaries', () => {
+  const inline = [
+    '**Prompt**',
+    'Keep **this** inline and **that** too.',
+    'Continue the same body.',
+  ].join('\n')
+  assertExtracted(
+    extractReply(inline),
+    'Keep **this** inline and **that** too.\nContinue the same body.',
+    'prompt-section',
+  )
+
+  const ordinary = [
+    '**Prompt**',
+    'Write the body.',
+    '**Rules**',
+    'Keep this rule.',
+  ].join('\n')
+  assertExtracted(
+    extractReply(ordinary),
+    'Write the body.\n**Rules**\nKeep this rule.',
+    'prompt-section',
+  )
+})
+
+test('a level-six ATX prompt heading is not treated as a non-ATX strong sibling label', () => {
+  const reply = [
+    '###### Prompt',
+    'First line.',
+    '',
+    '**Notes**',
+    'Still body under ATX heading rules.',
+  ].join('\n')
+  assertExtracted(
+    extractReply(reply),
+    'First line.\n\n**Notes**\nStill body under ATX heading rules.',
+    'prompt-section',
+  )
+})
+
+test('multiple fence-scoped prompt sections still produce select candidates in document order', () => {
+  const reply = [
+    '**Prompt**',
+    '',
+    '```text',
+    'First body',
+    '```',
+    '',
+    '**How to use it**',
+    '',
+    'First explanation.',
+    '',
+    '**Prompt**',
+    '',
+    '```text',
+    'Second body',
+    '```',
+    '',
+    'Paste your notes here.',
+  ].join('\n')
+  assertSelect(extractReply(reply), [
+    { id: 'c1', body: 'First body', kind: 'prompt-section' },
+    { id: 'c2', body: 'Second body', kind: 'prompt-section' },
+  ], 'prompt-section')
+})
+
+test('unclosed, malformed and blank leading fences in labelled sections fall back without absorbing explanation', () => {
+  for (const reply of [
+    '**Prompt**\n\n```text\nDo the thing.\n\n**How to use it**\nPaste your notes here.',
+    '**Prompt**\n\n```text\nDo the thing.\n``` extra\n\n**How to use it**\nPaste your notes here.',
+    '**Prompt**\n\n```text\n\n```\n\n**How to use it**\nPaste your notes here.',
+    '**Prompt**\n\n    ```text\n    Do the thing.\n    ```\n\nPaste your notes here.',
+    '**Prompt**\n\n```text `bad`\nDo the thing.\n```\n\nPaste your notes here.',
+  ]) {
+    const result = extractReply(reply)
+    assert.equal(result.decision, 'whole')
+    assert.equal(result.savedAs, 'full-reply')
+    assert.equal(result.body, reply)
+    assert.deepEqual(result.candidates, [])
+    assert.equal(result.reason, 'whole')
+  }
+
+  const indented = [
+    '**Prompt**',
+    '',
+    '  ```text',
+    '  Do the thing.',
+    '    Keep deeper indent.',
+    '  ```',
+    '',
+    'Paste your notes here.',
+  ].join('\n')
+  assertExtracted(extractReply(indented), 'Do the thing.\n  Keep deeper indent.', 'prompt-section')
+})
+
 test('multiple distinct prompt sections produce select candidates; duplicate bodies collapse', () => {
   const multiple = [
     'Prompt:',

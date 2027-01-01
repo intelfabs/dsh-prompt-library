@@ -145,7 +145,7 @@ test('apply() binds both auxiliary tasks with exact metadata, configures limits/
   const health = await httpJson(`${server.base}/plugins/dsh-prompt-library/health`)
   assert.equal(health.status, 200)
   assert.equal(health.json.ok, true)
-  assert.equal(health.json.version, '0.2.0')
+  assert.equal(health.json.version, '0.2.2')
   assert.equal(health.json.storage, 'ok')
   assert.equal(health.json.limits.maxPrompts, 7)
   assert.equal(health.json.titleTask.id, 'prompt-title')

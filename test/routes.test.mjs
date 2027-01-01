@@ -144,7 +144,7 @@ test('ROUTE_PREFIX and GET /health expose the contract identity, limits and task
   assert.equal(res.headers.get('cross-origin-resource-policy'), 'same-origin')
   assert.deepEqual(res.json, {
     ok: true,
-    version: '0.2.0',
+    version: '0.2.2',
     storage: 'ok',
     limits: { maxPrompts: 500, maxBodyChars: 50000, maxTitleChars: 60 },
     titleTask: {
@@ -447,6 +447,54 @@ test('prompt-labelled sections in a message reply extract the prompt body determ
     assert.equal(Object.hasOwn(res.json.prompt, 'savedAs'), false, messageId)
   }
   await waitTitleState(env)
+  await assertNoStoredSavedAs(env)
+})
+
+test('saving a bold Prompt reply with a fenced prompt and usage heading stores only the prompt without calling the selector', async t => {
+  const prompt = 'You are an experienced project manager and editor. Turn the raw meeting notes below into a concise, accurate project update.'
+  const reply = [
+    '**Prompt**',
+    '',
+    '```text',
+    prompt,
+    '```',
+    '',
+    '**How to use it**',
+    '',
+    'Fill in the project name, period, audience, and word limit, then paste your notes inside the tags.',
+  ].join('\r\n')
+  const sessionId = 'session-bold-fence'
+  const events = [assistantEvent(1, 'msg-bold-fence', [textBlock(reply)])]
+  const env = await setupRoutes(t, {
+    withSelector: true,
+    llm: purposeStreams({ select: 'whole', title: 'Project Update Prompt' }),
+    env: {
+      live: { [sessionId]: { id: sessionId, seq: events.length } },
+      logs: { [sessionId]: events },
+    },
+  })
+  const res = await postJson(env, '/prompts', { sessionId, messageId: 'msg-bold-fence' })
+  assert.equal(res.status, 201, res.text)
+  assert.equal(res.json.created, true)
+  assert.equal(res.json.savedAs, 'prompt')
+  assert.equal(res.json.prompt.body, prompt)
+  assert.equal(res.json.prompt.bodyHash, sha256(prompt))
+  assert.ok(!res.json.prompt.body.includes('```'))
+  assert.ok(!res.json.prompt.body.includes('How to use it'))
+  assert.equal(env.selectorSlot.record.resolves.length, 0, 'deterministic section never invokes the prompt-extract selector')
+  assert.equal(env.llm.record.streams.filter(stream => stream.options.purpose === 'prompt-extract').length, 0)
+
+  const onDisk = JSON.parse(await readFile(env.filePath, 'utf8'))
+  assert.equal(onDisk.prompts.length, 1)
+  assert.equal(onDisk.prompts[0].body, prompt)
+
+  const [settled] = await waitTitleState(env)
+  assert.equal(settled.titleState, 'ready')
+  assert.equal(settled.title, 'Project Update Prompt')
+  assert.equal(settled.body, prompt)
+  assert.equal(env.slot.record.resolves.length, 1, 'only the title job uses an auxiliary slot')
+  assert.equal(env.selectorSlot.record.resolves.length, 0)
+  assert.equal(env.llm.record.streams.filter(stream => stream.options.purpose === 'prompt-extract').length, 0)
   await assertNoStoredSavedAs(env)
 })
 

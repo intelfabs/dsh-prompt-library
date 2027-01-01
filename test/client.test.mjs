@@ -30,8 +30,8 @@ function jsonResponse(status, payload) {
   return { ok: status >= 200 && status < 300, status, json: async () => payload }
 }
 
-test('the module-loader bundle registers id dsh-prompt-library and returns the documented api surface', () => {
-  assert.equal(definition.id, 'dsh-prompt-library')
+test('the module-loader bundle registers the scoped package id and returns the documented api surface', () => {
+  assert.equal(definition.id, '@intelfabs/dsh-prompt-library')
   assert.equal(typeof definition.factory, 'function')
   assert.deepEqual(Object.keys(api).sort(), ['__internals', 'apply', 'inject'].sort())
   assert.deepEqual(api.inject, ['slots', 'locale', 'sidebarRightTabs', 'sidebarRight', 'sessions', 'conversation'])

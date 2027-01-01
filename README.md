@@ -25,7 +25,11 @@ Published on npm as **`@intelfabs/dsh-prompt-library`**.
   - an entire reply that is one fenced block (existing behavior, any fence);
   - the unique explicit `` ```prompt `` fence, even amid surrounding prose;
   - the unique clearly prompt-labelled section (for example `Prompt:`,
-    `**Prompt:**`, `## Prompt`, plus localized labels).
+    `**Prompt:**`, `## Prompt`, plus localized labels). A section that begins
+    with a closed fenced block takes only that block's inner content and
+    ignores any explanation after the closing fence; otherwise it ends at the
+    next same/higher heading or prompt label, or a standalone bold explanation
+    heading such as `**How to use it**` once body text has started.
   Multiple explicit prompts or ambiguous prompt-cued candidates are resolved
   by a **separate** auxiliary task named **Prompt selection** (task id
   `prompt-extract`). That model receives candidate ids and bounded candidate
@@ -132,14 +136,14 @@ dsh plugin --profile <name> add @intelfabs/dsh-prompt-library
 Or install a local tarball:
 
 ```sh
-dsh plugin --profile <name> add ./intelfabs-dsh-prompt-library-0.2.0.tgz
+dsh plugin --profile <name> add ./intelfabs-dsh-prompt-library-0.2.2.tgz
 ```
 
 For example, from the folder containing this package:
 
 ```sh
 npm pack
-dsh plugin --profile web add ./intelfabs-dsh-prompt-library-0.2.0.tgz
+dsh plugin --profile web add ./intelfabs-dsh-prompt-library-0.2.2.tgz
 ```
 
 After installation, reload the page. If DSH reports `restart-required`,

@@ -12,7 +12,7 @@
  * under `/plugins/dsh-prompt-library`.
  */
 window.__ModuleLoader__.load({
-  id: 'dsh-prompt-library',
+  id: '@intelfabs/dsh-prompt-library',
   factory(require) {
     const React = require('react')
     const ReactDOM = require('react-dom')

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.2
+
+- Fix deterministic extraction for prompt-labelled sections that begin with a
+  closed fenced block: the fence's inner content is saved and trailing usage
+  notes or explanations are excluded, even without an ATX heading. A narrow
+  set of standalone bold explanation headings also closes an unfenced non-ATX
+  labelled section.
+- Align the client module-loader id with the scoped package name
+  (`@intelfabs/dsh-prompt-library`) so the browser half activates after install.
+
 ## 0.2.0
 
 - Sparkle save now extracts reusable prompt content automatically:
