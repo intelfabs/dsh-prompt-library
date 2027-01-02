@@ -65,10 +65,11 @@ function makeManualStore(initialState = {}, handlers = {}) {
       if (!handlers.addPrompt) return Promise.reject(new Error('no addPrompt handler'))
       return handlers.addPrompt(body, store)
     },
-    editPrompt(id, body) {
-      calls.editPrompt.push({ id, body })
+    editPrompt(id, changes) {
+      const patch = typeof changes === 'string' ? { body: changes } : (changes || {})
+      calls.editPrompt.push({ id, ...patch })
       if (!handlers.editPrompt) return Promise.reject(new Error('no editPrompt handler'))
-      return handlers.editPrompt(id, body, store)
+      return handlers.editPrompt(id, patch, store)
     },
     regenerateTitle(id) {
       calls.regenerateTitle.push(id)
@@ -672,11 +673,15 @@ test('PromptLibraryTab: clipboard fallback reports Copied or an error without to
   }
 })
 
-test('PromptLibraryTab: Edit swaps in a body textarea, validates blank/too-long drafts, saves via PATCH and supports Ctrl+Enter/Escape/Cancel', async () => {
+test('PromptLibraryTab: Edit exposes title and body fields, validates drafts, saves via PATCH and supports Ctrl+Enter/Escape/Cancel', async () => {
   const prompt = pl('p_00000050-0000-4000-8000-000000000050', { body: 'Original body', title: 'Original title' })
   const store = makeManualStore({ prompts: [prompt], limits: { maxPrompts: 500, maxBodyChars: 30, maxTitleChars: 60 } }, {
-    editPrompt: async (id, body, s) => {
-      const updated = { ...s.getState().prompts.find(p => p.id === id), body, titleState: 'pending', titleSource: undefined, titledAt: undefined }
+    editPrompt: async (id, patch, s) => {
+      const updated = {
+        ...s.getState().prompts.find(p => p.id === id),
+        ...patch,
+        titleState: 'pending', titleSource: undefined, titledAt: undefined, titleError: undefined,
+      }
       s.setState({ prompts: [updated] })
       return updated
     },
@@ -687,6 +692,13 @@ test('PromptLibraryTab: Edit swaps in a body textarea, validates blank/too-long 
     let card = cardById(inst.tree, prompt.id)
     const editor = el(card, 'data-pl-editor')
     assert.ok(editor)
+    const titleInput = el(card, 'data-pl-edit-title')
+    assert.equal(titleInput.type, 'input')
+    assert.equal(titleInput.props.type, 'text')
+    assert.equal(titleInput.props['aria-label'], 'Edit prompt title')
+    assert.equal(titleInput.props.value, 'Original title')
+    assert.equal(titleInput.props.placeholder, 'Name this prompt')
+    assert.equal(textOf(el(card, 'data-pl-title-char-count')), '14 / 60')
     let textarea = el(card, 'data-pl-edit-body')
     assert.equal(textarea.type, 'textarea')
     assert.equal(textarea.props['aria-label'], 'Edit prompt body')
@@ -695,8 +707,7 @@ test('PromptLibraryTab: Edit swaps in a body textarea, validates blank/too-long 
     assert.equal(textOf(el(card, 'data-pl-char-count')), '13 / 30')
     assert.ok(el(card, 'data-pl-save-edit'))
     assert.ok(el(card, 'data-pl-cancel-edit'))
-    // no title input appears while editing
-    assert.equal(findAll(card, n => n.type === 'input').length, 0)
+    assert.equal(findAll(card, n => n.type === 'input').length, 1, 'the editor adds exactly one title input')
     assert.equal(findAll(card, n => n.type === 'textarea').length, 1)
 
     // blank draft: inline error, no PATCH
@@ -747,6 +758,108 @@ test('PromptLibraryTab: Edit swaps in a body textarea, validates blank/too-long 
     assert.equal(textOf(el(card, 'data-pl-title')), 'Naming…Naming this prompt…')
     assert.ok(el(card, 'data-pl-title-pending'))
     assert.equal(textOf(el(inst.tree, 'data-pl-tab-status')), 'Prompt updated — naming it again')
+  } finally {
+    inst.unmount()
+  }
+})
+
+test('PromptLibraryTab: a generated title can be edited, unchanged edits are free, and Regenerate still runs', async () => {
+  const prompt = pl('p_00000052-0000-4000-8000-000000000052', {
+    title: 'Generated title', titleSource: 'auxiliary', body: 'Stable body',
+  })
+  const store = makeManualStore({ prompts: [prompt] }, {
+    editPrompt: async (id, patch, s) => {
+      const updated = { ...s.getState().prompts.find(p => p.id === id), ...patch, titleState: 'ready', titleSource: 'user', titledAt: FIXED_NOW + 10 }
+      s.setState({ prompts: [updated] })
+      return updated
+    },
+    regenerateTitle: async (id, s) => {
+      const updated = { ...s.getState().prompts.find(p => p.id === id), titleState: 'pending', titleSource: undefined, titledAt: undefined, titleError: undefined }
+      s.setState({ prompts: [updated] })
+      return updated
+    },
+  })
+  const inst = mount(I.PromptLibraryTab, { sessionId: 'session-1', store, t: tEn })
+  try {
+    await click(el(cardById(inst.tree, prompt.id), 'data-pl-edit'))
+    await change(el(cardById(inst.tree, prompt.id), 'data-pl-edit-title'), 'My own title')
+    assert.equal(textOf(el(cardById(inst.tree, prompt.id), 'data-pl-title-char-count')), '12 / 60')
+    await click(el(cardById(inst.tree, prompt.id), 'data-pl-save-edit'))
+    await settle()
+
+    assert.deepEqual(store.calls.editPrompt, [{ id: prompt.id, title: 'My own title' }])
+    let card = cardById(inst.tree, prompt.id)
+    assert.equal(el(card, 'data-pl-editor'), undefined, 'editor closes after saving the title')
+    assert.equal(textOf(el(card, 'data-pl-title')), 'My own title')
+    assert.equal(el(card, 'data-pl-title-pending'), undefined)
+    assert.equal(textOf(el(inst.tree, 'data-pl-tab-status')), 'Prompt updated — title saved')
+    assert.equal(el(card, 'data-pl-regenerate').props.disabled, false, 'Regenerate remains available')
+    assert.equal(store.getState().prompts[0].body, 'Stable body')
+
+    // Normalization-equivalent title text is a no-op: no PATCH and the editor closes.
+    await click(el(cardById(inst.tree, prompt.id), 'data-pl-edit'))
+    await change(el(cardById(inst.tree, prompt.id), 'data-pl-edit-title'), '  My own title  ')
+    await click(el(cardById(inst.tree, prompt.id), 'data-pl-save-edit'))
+    assert.equal(store.calls.editPrompt.length, 1, 'whitespace-only differences do not issue a PATCH')
+    assert.equal(el(cardById(inst.tree, prompt.id), 'data-pl-editor'), undefined)
+    assert.equal(textOf(el(inst.tree, 'data-pl-tab-status')), 'No changes — title kept')
+
+    // Regenerate is still the explicit way to replace the custom title.
+    await click(el(cardById(inst.tree, prompt.id), 'data-pl-regenerate'))
+    await settle()
+    assert.deepEqual(store.calls.regenerateTitle, [prompt.id])
+    card = cardById(inst.tree, prompt.id)
+    assert.ok(el(card, 'data-pl-title-pending'))
+    assert.equal(el(card, 'data-pl-regenerate').props.disabled, true)
+    assert.equal(textOf(el(inst.tree, 'data-pl-tab-status')), 'Naming it again…')
+  } finally {
+    inst.unmount()
+  }
+})
+
+test('PromptLibraryTab: title validation rejects blank/overlong titles and Ctrl+Enter saves title and body together', async () => {
+  const prompt = pl('p_00000053-0000-4000-8000-000000000053', {
+    title: 'Generated title', titleSource: 'auxiliary', body: 'Original body',
+  })
+  const store = makeManualStore({
+    prompts: [prompt],
+    limits: { maxPrompts: 500, maxBodyChars: 50, maxTitleChars: 30 },
+  }, {
+    editPrompt: async (id, patch, s) => {
+      const updated = { ...s.getState().prompts.find(p => p.id === id), ...patch, titleState: 'ready', titleSource: 'user', titledAt: FIXED_NOW + 10 }
+      s.setState({ prompts: [updated] })
+      return updated
+    },
+  })
+  const inst = mount(I.PromptLibraryTab, { sessionId: 'session-1', store, t: tEn })
+  try {
+    await click(el(cardById(inst.tree, prompt.id), 'data-pl-edit'))
+    await change(el(cardById(inst.tree, prompt.id), 'data-pl-edit-title'), ' \t ')
+    await click(el(cardById(inst.tree, prompt.id), 'data-pl-save-edit'))
+    let card = cardById(inst.tree, prompt.id)
+    assert.equal(store.calls.editPrompt.length, 0)
+    assert.equal(textOf(el(card, 'data-pl-edit-error')), 'A title cannot be blank.')
+    assert.equal(el(card, 'data-pl-edit-title').props.value, ' \t ', 'invalid title draft remains visible')
+
+    await change(el(cardById(inst.tree, prompt.id), 'data-pl-edit-title'), 'x'.repeat(31))
+    card = cardById(inst.tree, prompt.id)
+    assert.equal(el(card, 'data-pl-edit-title').props['aria-invalid'], 'true')
+    assert.equal(textOf(el(card, 'data-pl-title-char-count')), '31 / 30')
+    assert.equal(textOf(el(card, 'data-pl-edit-error')), 'This title is too long (31 / 30).')
+    await click(el(cardById(inst.tree, prompt.id), 'data-pl-save-edit'))
+    assert.equal(store.calls.editPrompt.length, 0)
+
+    await change(el(cardById(inst.tree, prompt.id), 'data-pl-edit-title'), '  Custom\t name  ')
+    await change(el(cardById(inst.tree, prompt.id), 'data-pl-edit-body'), 'Edited body')
+    const enter = makeEvent({ key: 'Enter', ctrlKey: true })
+    el(cardById(inst.tree, prompt.id), 'data-pl-edit-title').props.onKeyDown(enter.event)
+    await settle(); await settle()
+    assert.equal(enter.calls.preventDefault, 1)
+    assert.deepEqual(store.calls.editPrompt, [{ id: prompt.id, title: 'Custom name', body: 'Edited body' }])
+    card = cardById(inst.tree, prompt.id)
+    assert.equal(el(card, 'data-pl-editor'), undefined)
+    assert.equal(textOf(el(card, 'data-pl-title')), 'Custom name')
+    assert.equal(textOf(el(inst.tree, 'data-pl-tab-status')), 'Prompt updated — title saved')
   } finally {
     inst.unmount()
   }

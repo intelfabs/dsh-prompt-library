@@ -144,7 +144,7 @@ test('ROUTE_PREFIX and GET /health expose the contract identity, limits and task
   assert.equal(res.headers.get('cross-origin-resource-policy'), 'same-origin')
   assert.deepEqual(res.json, {
     ok: true,
-    version: '0.2.2',
+    version: '0.3.0',
     storage: 'ok',
     limits: { maxPrompts: 500, maxBodyChars: 50000, maxTitleChars: 60 },
     titleTask: {
@@ -973,12 +973,14 @@ test('PATCH /prompts/:id edits body, requeues titles, no-ops on identical body a
   assertErrorShape(blank, 'empty-body', { status: 422 })
   const tooLong = await patchJson(env, `/prompts/${secondId}`, { body: 'y'.repeat(41) })
   assertErrorShape(tooLong, 'body-too-long', { status: 413, exactError: 'Prompt body exceeds 40 characters.' })
-  const titleEdit = await patchJson(env, `/prompts/${secondId}`, { body: 'ok body', title: 'typed title' })
-  assertErrorShape(titleEdit, 'invalid-request', { status: 400 })
+  const extraField = await patchJson(env, `/prompts/${secondId}`, { body: 'ok body', title: 'typed title', mood: 'happy' })
+  assertErrorShape(extraField, 'invalid-request', { status: 400 })
   const missingBody = await patchJson(env, `/prompts/${secondId}`, {})
   assertErrorShape(missingBody, 'invalid-request', { status: 400 })
   const numberBody = await patchJson(env, `/prompts/${secondId}`, { body: 12 })
   assertErrorShape(numberBody, 'invalid-request', { status: 400 })
+  const numberTitle = await patchJson(env, `/prompts/${secondId}`, { title: 12 })
+  assertErrorShape(numberTitle, 'invalid-request', { status: 400 })
   const wrongType = await httpJson(env.base + `/prompts/${secondId}`, { method: 'PATCH', raw: JSON.stringify({ body: 'x' }), headers: { 'Content-Type': 'text/plain' } })
   assertErrorShape(wrongType, 'unsupported-media-type', { status: 415 })
 
@@ -988,6 +990,122 @@ test('PATCH /prompts/:id edits body, requeues titles, no-ops on identical body a
   const invalidId = await patchJson(env, '/prompts/not-a-prompt-id', { body: 'whatever' })
   assertErrorShape(invalidId, 'prompt-not-found', { status: 404 })
   await waitTitleState(env)
+})
+
+test('PATCH /prompts/:id saves a custom title, preserves it on body edits, and Regenerate replaces it', async t => {
+  const llmOptions = { title: 'Automatic title' }
+  const env = await setupRoutes(t, { llm: llmOptions, limits: { maxTitleChars: 24 } })
+  const created = await postJson(env, '/prompts', { sessionId: 's-custom-title', block: { lang: 'prompt', code: 'Original custom-title body' } })
+  assert.equal(created.status, 201, created.text)
+  const id = created.json.prompt.id
+  await waitTitleState(env)
+  const automatic = (await getJson(env, '/prompts')).json.prompts.find(p => p.id === id)
+  assert.equal(automatic.title, 'Automatic title')
+  assert.equal(automatic.titleSource, 'auxiliary')
+  assert.equal(env.slot.record.resolves.length, 1)
+
+  const renamed = await patchJson(env, `/prompts/${id}`, { title: '  Harbor   status\r\nbrief  ' })
+  assert.equal(renamed.status, 200, renamed.text)
+  assert.equal(renamed.json.ok, true)
+  assert.equal(renamed.json.prompt.title, 'Harbor status brief')
+  assert.equal(renamed.json.prompt.titleState, 'ready')
+  assert.equal(renamed.json.prompt.titleSource, 'user')
+  assert.equal(renamed.json.prompt.body, 'Original custom-title body')
+  assert.equal(renamed.json.prompt.bodyHash, automatic.bodyHash)
+  assert.ok(renamed.json.prompt.titledAt >= automatic.titledAt)
+  assert.equal(renamed.json.prompt.titleError, undefined)
+  await env.titles.whenIdle()
+  assert.equal(env.slot.record.resolves.length, 1, 'a manual title schedules no automatic naming call')
+  const disk = JSON.parse(await readFile(env.filePath, 'utf8'))
+  assert.equal(disk.prompts.find(p => p.id === id).titleSource, 'user')
+  assert.equal(disk.prompts.find(p => p.id === id).title, 'Harbor status brief')
+
+  // Submitting the already-saved user title is a true no-op.
+  const beforeNoop = await readFile(env.filePath, 'utf8')
+  const noop = await patchJson(env, `/prompts/${id}`, { title: 'Harbor status brief' })
+  assert.equal(noop.status, 200, noop.text)
+  assert.equal(noop.json.prompt.updatedAt, renamed.json.prompt.updatedAt)
+  assert.equal(await readFile(env.filePath, 'utf8'), beforeNoop)
+
+  // Editing only the body keeps the user's title and schedules nothing.
+  const bodyOnly = await patchJson(env, `/prompts/${id}`, { body: 'Edited around a custom title' })
+  assert.equal(bodyOnly.status, 200, bodyOnly.text)
+  assert.equal(bodyOnly.json.prompt.body, 'Edited around a custom title')
+  assert.equal(bodyOnly.json.prompt.title, 'Harbor status brief')
+  assert.equal(bodyOnly.json.prompt.titleState, 'ready')
+  assert.equal(bodyOnly.json.prompt.titleSource, 'user')
+  await env.titles.whenIdle()
+  assert.equal(env.slot.record.resolves.length, 1)
+
+  // Both fields can change atomically in one request.
+  const both = await patchJson(env, `/prompts/${id}`, { title: 'Combined title', body: 'Combined body' })
+  assert.equal(both.status, 200, both.text)
+  assert.equal(both.json.prompt.title, 'Combined title')
+  assert.equal(both.json.prompt.body, 'Combined body')
+  assert.equal(both.json.prompt.titleSource, 'user')
+  assert.equal(both.json.prompt.bodyHash, sha256('Combined body'))
+
+  // Validation failures leave the combined edit untouched on disk.
+  const beforeInvalid = await readFile(env.filePath, 'utf8')
+  assertErrorShape(await patchJson(env, `/prompts/${id}`, { title: ' \n\t ' }), 'empty-title', { status: 422 })
+  assertErrorShape(
+    await patchJson(env, `/prompts/${id}`, { title: 'x'.repeat(25) }),
+    'title-too-long',
+    { status: 413, exactError: 'Prompt title exceeds 24 characters.' },
+  )
+  assertErrorShape(await patchJson(env, `/prompts/${id}`, { body: 'ok', title: 'ok', extra: true }), 'invalid-request', { status: 400 })
+  assert.equal(await readFile(env.filePath, 'utf8'), beforeInvalid)
+
+  // Regenerate remains the explicit way to replace a custom title with a
+  // fresh auxiliary-model title.
+  llmOptions.title = 'Fresh automatic title'
+  const regen = await postJson(env, `/prompts/${id}/title`, {})
+  assert.equal(regen.status, 200, regen.text)
+  assert.equal(regen.json.prompt.titleState, 'pending')
+  assert.equal(regen.json.prompt.title, 'Combined title', 'previous custom title is retained while regenerating')
+  assert.equal(regen.json.prompt.titleSource, undefined)
+  assert.equal(regen.json.prompt.titledAt, undefined)
+  const settled = (await waitTitleState(env)).find(p => p.id === id)
+  assert.equal(settled.titleState, 'ready')
+  assert.equal(settled.title, 'Fresh automatic title')
+  assert.equal(settled.titleSource, 'auxiliary')
+  assert.equal(env.slot.record.resolves.length, 2)
+})
+
+test('PATCH /prompts/:id with a title supersedes in-flight automatic naming and wins the race', async t => {
+  const gate = deferred()
+  let calls = 0
+  const env = await setupRoutes(t, {
+    llm: {
+      stream: () => {
+        calls += 1
+        if (calls === 1) return gatedTextStream('Stale generated title', gate)
+        return titleStream('A second job should not start')
+      },
+    },
+  })
+  const created = await postJson(env, '/prompts', { sessionId: 's-title-race', block: { lang: 'prompt', code: 'Name me manually while pending' } })
+  assert.equal(created.status, 201, created.text)
+  const id = created.json.prompt.id
+  await waitFor(() => env.llm.record.streamOpened.length === 1, { label: 'automatic naming starts' })
+
+  const manual = await patchJson(env, `/prompts/${id}`, { title: 'My title wins' })
+  assert.equal(manual.status, 200, manual.text)
+  assert.equal(manual.json.prompt.title, 'My title wins')
+  assert.equal(manual.json.prompt.titleState, 'ready')
+  assert.equal(manual.json.prompt.titleSource, 'user')
+
+  gate.resolve()
+  await env.titles.whenIdle()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const record = await env.store.get(id)
+  assert.equal(record.title, 'My title wins', 'the late automatic result cannot overwrite the manual title')
+  assert.equal(record.titleSource, 'user')
+  assert.equal(record.titleState, 'ready')
+  assert.equal(calls, 1, 'manual naming starts no replacement automatic job')
+  const disk = JSON.parse(await readFile(env.filePath, 'utf8'))
+  assert.equal(disk.prompts.find(p => p.id === id).title, 'My title wins')
+  assert.equal(disk.prompts.find(p => p.id === id).titleSource, 'user')
 })
 
 test('DELETE /prompts/:id removes the record, aborts its pending job, and 404s on repeat or invalid ids', async t => {

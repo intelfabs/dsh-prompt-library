@@ -140,6 +140,11 @@ test('createApi sends same-origin JSON requests with no-store credentials and ma
   assert.equal(patch.url, '/app/plugins/dsh-prompt-library/prompts/p_1')
   assert.deepEqual(JSON.parse(patch.init.body), { body: 'New body' })
 
+  await client.update('p_1', { title: 'My title' })
+  assert.deepEqual(JSON.parse(calls.at(-1).init.body), { title: 'My title' })
+  await client.update('p_1', { title: 'Both changed', body: 'Both body' })
+  assert.deepEqual(JSON.parse(calls.at(-1).init.body), { title: 'Both changed', body: 'Both body' })
+
   await client.regenerate('p_1')
   assert.equal(calls.at(-1).init.method, 'POST')
   assert.equal(calls.at(-1).url, '/app/plugins/dsh-prompt-library/prompts/p_1/title')
@@ -373,7 +378,7 @@ function makeFetchStoreClient(initialPrompts = []) {
     createMessage(ids) { calls.createMessage.push(ids); return handlers.createMessage(ids) },
     createBlock(input) { calls.createBlock.push(input); return handlers.createBlock(input) },
     add(body) { calls.add.push(body); return handlers.add(body) },
-    update(id, body) { calls.update.push({ id, body }); return handlers.update(id, body) },
+    update(id, changes) { calls.update.push({ id, changes }); return handlers.update(id, changes) },
     remove(id) { calls.remove.push(id); return handlers.remove(id) },
     regenerate(id) { calls.regenerate.push(id); return handlers.regenerate(id) },
   }
@@ -595,6 +600,20 @@ test('client store: edit/regenerate/delete track pending keys, upsert results an
   assert.equal(store.getState().pendingKeys['edit:p_2'], undefined)
   assert.equal(store.getState().prompts.find(p => p.id === 'p_2').body, 'New body')
   assert.equal(store.getState().prompts.find(p => p.id === 'p_2').titleState, 'pending')
+  assert.deepEqual(calls.update.at(-1), { id: 'p_2', changes: { body: 'New body' } }, 'string edits stay body-only')
+
+  // Object edits carry title changes and/or a body change to the same PATCH operation.
+  const titleGate = deferred()
+  handlers.update = () => titleGate.promise
+  const titleEditing = store.editPrompt('p_2', { title: 'My title' })
+  assert.equal(store.getState().pendingKeys['edit:p_2'], true)
+  titleGate.resolve({ ok: true, prompt: { ...p2, title: 'My title', titleSource: 'user', titledAt: FIXED_NOW + 1 } })
+  const titleEdited = await titleEditing
+  assert.equal(titleEdited.title, 'My title')
+  assert.equal(titleEdited.titleSource, 'user')
+  assert.equal(store.getState().prompts.find(p => p.id === 'p_2').title, 'My title')
+  assert.equal(store.getState().pendingKeys['edit:p_2'], undefined)
+  assert.deepEqual(calls.update.at(-1), { id: 'p_2', changes: { title: 'My title' } })
 
   // failure path keeps state and clears pending key
   handlers.update = async () => { const error = new Error('That prompt already exists in the library.'); error.code = 'duplicate'; error.existingId = 'p_1'; throw error }
@@ -805,7 +824,7 @@ test('insertPrompt falls back to scope.bail, then clipboard, and reports clipboa
   assert.deepEqual(await I.insertPrompt(null, 'sess', body, { clipboard: { writeText: async () => { throw new Error('denied') } } }), { ok: false, method: null, error: 'clipboard' })
 })
 
-test('static client source guards: stable hooks, no title editor, required data-pl hooks, reduced motion and theme tokens', async () => {
+test('static client source guards: editable title hooks, required data-pl hooks, reduced motion and theme tokens', async () => {
   // Every contract hook id placed as a literal in the client source.
   const requiredHooks = [
     'data-pl-save-button', 'data-pl-saved', 'data-pl-saved-as', 'data-pl-busy', 'data-pl-message-id', 'data-pl-toast',
@@ -813,6 +832,7 @@ test('static client source guards: stable hooks, no title editor, required data-
     'data-pl-tab', 'data-pl-search', 'data-pl-count', 'data-pl-card', 'data-pl-id', 'data-pl-title',
     'data-pl-title-pending', 'data-pl-title-fallback', 'data-pl-insert', 'data-pl-regenerate', 'data-pl-edit',
     'data-pl-delete', 'data-pl-confirm', 'data-pl-confirm-delete', 'data-pl-cancel-delete', 'data-pl-editor',
+    'data-pl-edit-title', 'data-pl-title-char-count',
     'data-pl-save-edit', 'data-pl-cancel-edit', 'data-pl-tab-status', 'data-pl-corrupt', 'data-pl-empty',
     'data-pl-add', 'data-pl-add-empty', 'data-pl-add-form', 'data-pl-add-body', 'data-pl-add-save',
     'data-pl-add-cancel', 'data-pl-add-error', 'data-pl-add-count',
@@ -820,14 +840,16 @@ test('static client source guards: stable hooks, no title editor, required data-
     'data-pl-dialog-close', 'data-pl-saved-as',
   ]
   for (const hook of requiredHooks) assert.ok(clientSource.includes(hook), `client.js must contain ${hook}`)
-  // No title input / title editor / modal patterns for titles.
-  assert.doesNotMatch(clientSource, /aria-label=["'](?:Edit|Set|Change)?\s*Title/i)
-  assert.doesNotMatch(clientSource, /data-pl-title-(?:input|edit)/)
+  // Titles are edited through one labelled text input inside the existing card editor.
+  assert.match(clientSource, /'data-pl-edit-title': '1'[\s\S]*?'aria-label': t\('tabUi\.editingTitle'\)/)
   assert.doesNotMatch(clientSource, /<input\b/i)
-  // Only one `<input` vnode exists (the search field); two body-only textareas (edit + add).
-  assert.equal((clientSource.match(/h\('input'/g) ?? []).length, 1, 'search is the only input element')
+  assert.deepEqual(I.en['tabUi.editingTitle'], 'Edit prompt title')
+  assert.deepEqual(I.zh['tabUi.editingTitle'], '编辑提示词标题')
+  // Search + title editor inputs; body editor + add textareas.
+  assert.equal((clientSource.match(/h\('input'/g) ?? []).length, 2, 'search and title inputs only')
   assert.equal((clientSource.match(/h\('textarea'/g) ?? []).length, 2, 'body edit and add are the only textareas')
   assert.match(clientSource, /h\('textarea', \{\s*className: 'pl-textarea pl-add-textarea',\s*'data-pl-add-body': '1'/, 'the add textarea is body-only')
+  assert.match(clientSource, /type: 'text',\s*className: 'pl-title-input',\s*'data-pl-edit-title': '1'/)
   assert.match(clientSource, /const ReactDOM = require\('react-dom'\)/)
   assert.match(clientSource, /ReactDOM\.createPortal\(backdrop, document\.body\)/)
   assert.match(clientSource, /role: 'dialog'/)
@@ -850,6 +872,8 @@ test('static client source guards: stable hooks, no title editor, required data-
   assert.match(css, /\.pl-dialog-backdrop\{position:fixed;inset:0;/)
   assert.match(css, /\.pl-dialog\{/)
   assert.match(css, /\.pl-add-form\{/)
+  assert.match(css, /\.pl-title-input\{/)
+  assert.match(css, /\.pl-field-label\{/)
   assert.match(css, /--dsw-alias-bg-layer-1/)
   assert.match(css, /--dsw-alias-label-on-color/)
   assert.match(css, /@media \(max-width:640px\)/)
@@ -885,4 +909,58 @@ test('static client source guards: stable hooks, no title editor, required data-
   assert.doesNotMatch(clientSource, /actions\.submit\b/)
   assert.match(clientSource, /captureInsertion\(\)/)
   assert.match(clientSource, /insertText\(/)
+})
+
+test('brand mark uses the supplied bookmark-sparkle artwork, fits its real bounds, and stays orange across surfaces', () => {
+  assert.equal(
+    I.BOOKMARK_PATH,
+    'M20 12L20 20.9983C20 21.7895 19.1248 22.2673 18.4592 21.8395L12.8111 18.8514C12.317 18.5338 11.683 18.5338 11.1889 18.8514L5.5408 21.8395C4.8752 22.2673 4 21.7895 4 20.9983L4 5C4 3.3431 5.3431 2 7 2L10 2',
+  )
+  assert.equal(
+    I.BOOKMARK_SPARKLES_PATH,
+    'M17.5492 1.3739L18.1373 2.8648C18.3173 3.3213 18.6787 3.6827 19.1352 3.8627L20.6261 4.4508C20.8518 4.5397 21 4.7576 21 5C21 5.2424 20.8518 5.4603 20.6261 5.5492L19.1352 6.1373C18.6787 6.3173 18.3173 6.6787 18.1373 7.1352L17.5492 8.6261C17.4603 8.8518 17.2424 9 17 9C16.7576 9 16.5397 8.8518 16.4508 8.6261L15.8627 7.1352C15.6827 6.6787 15.3213 6.3173 14.8648 6.1373L13.3739 5.5492C13.1482 5.4603 13 5.2424 13 5C13 4.7576 13.1482 4.5397 13.3739 4.4508L14.8648 3.8627C15.3213 3.6827 15.6827 3.3213 15.8627 2.8648L16.4508 1.3739C16.5397 1.1482 16.7576 1 17 1C17.2424 1 17.4603 1.1482 17.5492 1.3739ZM10.3433 8.7337L10.7108 9.6655C10.8233 9.9508 11.0492 10.1767 11.3345 10.2892L12.2663 10.6567C12.4074 10.7123 12.5 10.8485 12.5 11C12.5 11.1515 12.4074 11.2877 12.2663 11.3433L11.3345 11.7108C11.0492 11.8233 10.8233 12.0492 10.7108 12.3345L10.3433 13.2663C10.2877 13.4074 10.1515 13.5 10 13.5C9.8485 13.5 9.7123 13.4074 9.6567 13.2663L9.2892 12.3345C9.1767 12.0492 8.9508 11.8233 8.6655 11.7108L7.7337 11.3433C7.5926 11.2877 7.5 11.1515 7.5 11C7.5 10.8485 7.5926 10.7123 7.7337 10.6567L8.6655 10.2892C8.9508 10.1767 9.1767 9.9508 9.2892 9.6655L9.6567 8.7337C9.7123 8.5926 9.8485 8.5 10 8.5C10.1515 8.5 10.2877 8.5926 10.3433 8.7337Z',
+  )
+  // Stroke-expanded artwork bounds x 3..21, y 1..23, centred in a square 23-unit canvas.
+  assert.equal(I.BOOKMARK_VIEW_BOX, '0.5 0.5 23 23')
+
+  const normal = I.BookmarkSparkleIcon({ size: 16 })
+  assert.equal(normal.type, 'svg')
+  assert.equal(normal.props.viewBox, '0.5 0.5 23 23')
+  assert.equal(normal.props.width, 16)
+  assert.equal(normal.props.height, 16)
+  assert.match(normal.props.className, /pl-brand-mark/)
+  const normalPaths = normal.props.children
+  assert.equal(normalPaths.length, 2)
+  assert.equal(normalPaths[0].props.d, I.BOOKMARK_PATH)
+  assert.equal(normalPaths[0].props.fill, 'none')
+  assert.equal(normalPaths[0].props.stroke, 'currentColor')
+  assert.equal(normalPaths[0].props.strokeWidth, 2)
+  assert.equal(normalPaths[0].props.strokeLinecap, 'round')
+  assert.equal(normalPaths[0].props.strokeLinejoin, 'round')
+  assert.equal(normalPaths[1].props.d, I.BOOKMARK_SPARKLES_PATH)
+  assert.equal(normalPaths[1].props.fill, 'currentColor')
+  assert.equal(normalPaths[1].props.stroke, 'none')
+
+  // Saved and busy states keep the exact same artwork and only add state classes.
+  const saved = I.BookmarkSparkleIcon({ saved: true, size: 16 })
+  const busy = I.BookmarkSparkleIcon({ busy: true, size: 16 })
+  assert.match(saved.props.className, /is-saved/)
+  assert.match(busy.props.className, /is-busy/)
+  for (const state of [saved, busy]) {
+    assert.equal(state.props.viewBox, normal.props.viewBox)
+    assert.deepEqual(state.props.children.map(path => path.props.d), normalPaths.map(path => path.props.d))
+  }
+
+  // One component backs the conversation action, fence pill, naming status,
+  // sidebar/popup header, footer launcher, and empty-library artwork.
+  assert.equal((clientSource.match(/h\(BookmarkSparkleIcon/g) ?? []).length, 6)
+  assert.doesNotMatch(clientSource, /SparkleGlyph|pl-sparkle-glyph|pl-brand-sparkle/)
+  assert.match(clientSource, /h\(BookmarkSparkleIcon, \{ className: 'pl-brand-logo', size: 18 \}\)/)
+  assert.match(clientSource, /h\(BookmarkSparkleIcon, \{ className: 'pl-launcher-glyph', size: 15 \}\)/)
+  assert.match(I.CSS, /\.pl-brand-mark\{color:#ea580c\}/)
+  assert.match(I.CSS, /body\[data-ds-dark-theme\] \.pl-brand-mark\{color:#ff9a52\}/)
+  assert.match(I.CSS, /\.pl-icon\.is-saved \.pl-bookmark-outline\{fill:currentColor;fill-opacity:\.2\}/)
+  assert.match(I.CSS, /\.pl-launcher-glyph\{display:block;flex:none\}/)
+  assert.doesNotMatch(I.CSS, /\.pl-launcher-glyph\{[^}]*color:/)
+  assert.doesNotMatch(I.CSS, /\.pl-empty-art\{[^}]*--dsw-alias-label-accent/)
 })

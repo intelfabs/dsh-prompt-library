@@ -64,7 +64,7 @@ window.__ModuleLoader__.load({
       'tabUi.refresh': 'Refresh prompt library',
       'tabUi.loading': 'Loading prompts…',
       'tabUi.emptyTitle': 'Your Prompt Library is waiting for a spark',
-      'tabUi.emptyBody': 'Tap the little sparkle beside any finished reply, or add a prompt of your own. No title typing.',
+      'tabUi.emptyBody': 'Tap the little sparkle beside any finished reply, or add a prompt of your own.',
       'tabUi.emptyHint': 'Saved replies stay on this computer, even if you uninstall the plugin.',
       'tabUi.noResults': 'No prompts match “{query}”.',
       'tabUi.clearSearch': 'Clear search',
@@ -77,6 +77,8 @@ window.__ModuleLoader__.load({
       'tabUi.confirmDelete': 'Delete prompt',
       'tabUi.cancel': 'Cancel',
       'tabUi.saveEdit': 'Save',
+      'tabUi.editingTitle': 'Edit prompt title',
+      'tabUi.titlePlaceholder': 'Name this prompt',
       'tabUi.editingBody': 'Edit prompt body',
       'tabUi.charCount': '{count} / {max}',
       'tabUi.naming': 'Naming…',
@@ -90,6 +92,8 @@ window.__ModuleLoader__.load({
       'tabUi.copyFailed': 'Could not reach the composer or clipboard',
       'tabUi.insertFailed': 'Could not insert this prompt',
       'tabUi.editSaved': 'Prompt updated — naming it again',
+      'tabUi.editSavedTitle': 'Prompt updated — title saved',
+      'tabUi.editSavedBody': 'Prompt updated',
       'tabUi.editUnchanged': 'No changes — title kept',
       'tabUi.namingStarted': 'Naming it again…',
       'tabUi.deleted': 'Prompt deleted',
@@ -102,7 +106,9 @@ window.__ModuleLoader__.load({
       'tabUi.retry': 'Try again',
       'tabUi.saveFailed': 'Could not save changes',
       'tabUi.tooLong': 'This prompt is too long ({count} / {max}).',
+      'tabUi.titleTooLong': 'This title is too long ({count} / {max}).',
       'tabUi.blank': 'A prompt cannot be blank.',
+      'tabUi.titleBlank': 'A title cannot be blank.',
       'tabUi.duplicate': 'That prompt already exists in the library.',
       'tabUi.limitReached': 'Prompt Library is full. Delete a prompt before saving another.',
       'tabUi.offline': 'Could not reach the Prompt Library.',
@@ -149,7 +155,7 @@ window.__ModuleLoader__.load({
       'tabUi.refresh': '刷新提示词库',
       'tabUi.loading': '正在加载提示词…',
       'tabUi.emptyTitle': '提示词库正等着第一颗小星光',
-      'tabUi.emptyBody': '点击任意已完成回复旁的小星光，或自己添加一条提示词。无需输入标题。',
+      'tabUi.emptyBody': '点击任意已完成回复旁的小星光，或自己添加一条提示词。',
       'tabUi.emptyHint': '保存的回复留在这台电脑上，卸载插件也不会丢失。',
       'tabUi.noResults': '没有匹配“{query}”的提示词。',
       'tabUi.clearSearch': '清除搜索',
@@ -162,6 +168,8 @@ window.__ModuleLoader__.load({
       'tabUi.confirmDelete': '删除提示词',
       'tabUi.cancel': '取消',
       'tabUi.saveEdit': '保存',
+      'tabUi.editingTitle': '编辑提示词标题',
+      'tabUi.titlePlaceholder': '给这条提示词命名',
       'tabUi.editingBody': '编辑提示词正文',
       'tabUi.charCount': '{count} / {max}',
       'tabUi.naming': '命名中…',
@@ -175,6 +183,8 @@ window.__ModuleLoader__.load({
       'tabUi.copyFailed': '无法连接输入框或剪贴板',
       'tabUi.insertFailed': '无法插入这条提示词',
       'tabUi.editSaved': '提示词已更新，正在重新命名',
+      'tabUi.editSavedTitle': '提示词已更新，标题已保存',
+      'tabUi.editSavedBody': '提示词已更新',
       'tabUi.editUnchanged': '内容未变化，保留原标题',
       'tabUi.namingStarted': '正在重新命名…',
       'tabUi.deleted': '提示词已删除',
@@ -187,7 +197,9 @@ window.__ModuleLoader__.load({
       'tabUi.retry': '重试',
       'tabUi.saveFailed': '无法保存修改',
       'tabUi.tooLong': '提示词过长（{count} / {max}）。',
+      'tabUi.titleTooLong': '标题过长（{count} / {max}）。',
       'tabUi.blank': '提示词不能为空。',
+      'tabUi.titleBlank': '标题不能为空。',
       'tabUi.duplicate': '提示词库里已经有这条提示词了。',
       'tabUi.limitReached': '提示词库已满，请先删除一条再保存。',
       'tabUi.offline': '无法连接提示词库。',
@@ -367,8 +379,9 @@ window.__ModuleLoader__.load({
         add: function add(body) {
           return request('POST', 'prompts', { body })
         },
-        update: function update(id, body) {
-          return request('PATCH', 'prompts/' + encodeURIComponent(id), { body })
+        update: function update(id, changes) {
+          const patch = typeof changes === 'string' ? { body: changes } : (changes || {})
+          return request('PATCH', 'prompts/' + encodeURIComponent(id), patch)
         },
         remove: function remove(id) {
           return request('DELETE', 'prompts/' + encodeURIComponent(id))
@@ -469,6 +482,13 @@ window.__ModuleLoader__.load({
       const record = { ...prompt }
       delete record.savedAs
       return record
+    }
+
+    /** Mirror the host's single-line normalization for title drafts. */
+    function normalizeManualTitle(title) {
+      return String(title === undefined || title === null ? '' : title)
+        .replace(/[\s\u0000-\u001f\u007f]+/gu, ' ')
+        .trim()
     }
 
     /* ----------------------------------------------------------------- store -- */
@@ -756,9 +776,10 @@ window.__ModuleLoader__.load({
         })
       }
 
-      function editPrompt(id, body) {
+      function editPrompt(id, changes) {
+        const patch = typeof changes === 'string' ? { body: changes } : (changes || {})
         return trackOp('edit:' + id, function run() {
-          return api.update(id, body)
+          return api.update(id, patch)
         }, function onSaved(payload) {
           const raw = payload && payload.prompt
           if (!isPromptLike(raw)) throw badResponseError()
@@ -847,6 +868,8 @@ window.__ModuleLoader__.load({
       if (code === 'duplicate') return t('tabUi.duplicate')
       if (code === 'empty-body') return t('tabUi.blank')
       if (code === 'body-too-long') return t('tabUi.tooLong', params || {})
+      if (code === 'empty-title') return t('tabUi.titleBlank')
+      if (code === 'title-too-long') return t('tabUi.titleTooLong', params || {})
       if (code === 'prompt-not-found') return t('tabUi.notFound')
       if (code === STORE_CORRUPT) return t('tabUi.corruptBody')
       if (code === 'limit-reached') return t('tabUi.limitReached')
@@ -928,48 +951,35 @@ window.__ModuleLoader__.load({
 
     /* ------------------------------------------------------------- icon glyphs -- */
 
-    const BOOKMARK_PATH = 'M5.6 3h8.8A1.6 1.6 0 0 1 16 4.6v12.1c0 .66-.75 1.04-1.29.65L10 13.86l-4.71 3.49C4.75 17.74 4 17.36 4 16.7V4.6A1.6 1.6 0 0 1 5.6 3Z'
-    const SPARKLE_PATH = 'M15.4 1.8c.3 2 1.1 2.8 3.1 3.1-2 .3-2.8 1.1-3.1 3.1-.3-2-1.1-2.8-3.1-3.1 2-.3 2.8-1.1 3.1-3.1Z'
-    const SPARKLE_CENTER_PATH = 'M9.2 3.4c.42 3.4 1.72 4.7 5.12 5.12-3.4.42-4.7 1.72-5.12 5.12-.42-3.4-1.72-4.7-5.12-5.12 3.4-.42 4.7-1.72 5.12-5.12ZM15.6 2.2c.18 1.35.72 1.88 2.07 2.07-1.35.18-1.89.72-2.07 2.07-.18-1.35-.72-1.89-2.07-2.07 1.35-.19 1.89-.72 2.07-2.07Z'
+    // Supplied bookmark + two-sparkle mark. The source coordinates are not a
+    // fixed canvas: with the 2px bookmark stroke the artwork spans x 3..21 and
+    // y 1..23. This square viewBox centres those bounds with 0.5 units of room
+    // on every side, so every instance scales the complete mark without clipping.
+    const BOOKMARK_VIEW_BOX = '0.5 0.5 23 23'
+    const BOOKMARK_PATH = 'M20 12L20 20.9983C20 21.7895 19.1248 22.2673 18.4592 21.8395L12.8111 18.8514C12.317 18.5338 11.683 18.5338 11.1889 18.8514L5.5408 21.8395C4.8752 22.2673 4 21.7895 4 20.9983L4 5C4 3.3431 5.3431 2 7 2L10 2'
+    const BOOKMARK_SPARKLES_PATH = 'M17.5492 1.3739L18.1373 2.8648C18.3173 3.3213 18.6787 3.6827 19.1352 3.8627L20.6261 4.4508C20.8518 4.5397 21 4.7576 21 5C21 5.2424 20.8518 5.4603 20.6261 5.5492L19.1352 6.1373C18.6787 6.3173 18.3173 6.6787 18.1373 7.1352L17.5492 8.6261C17.4603 8.8518 17.2424 9 17 9C16.7576 9 16.5397 8.8518 16.4508 8.6261L15.8627 7.1352C15.6827 6.6787 15.3213 6.3173 14.8648 6.1373L13.3739 5.5492C13.1482 5.4603 13 5.2424 13 5C13 4.7576 13.1482 4.5397 13.3739 4.4508L14.8648 3.8627C15.3213 3.6827 15.6827 3.3213 15.8627 2.8648L16.4508 1.3739C16.5397 1.1482 16.7576 1 17 1C17.2424 1 17.4603 1.1482 17.5492 1.3739ZM10.3433 8.7337L10.7108 9.6655C10.8233 9.9508 11.0492 10.1767 11.3345 10.2892L12.2663 10.6567C12.4074 10.7123 12.5 10.8485 12.5 11C12.5 11.1515 12.4074 11.2877 12.2663 11.3433L11.3345 11.7108C11.0492 11.8233 10.8233 12.0492 10.7108 12.3345L10.3433 13.2663C10.2877 13.4074 10.1515 13.5 10 13.5C9.8485 13.5 9.7123 13.4074 9.6567 13.2663L9.2892 12.3345C9.1767 12.0492 8.9508 11.8233 8.6655 11.7108L7.7337 11.3433C7.5926 11.2877 7.5 11.1515 7.5 11C7.5 10.8485 7.5926 10.7123 7.7337 10.6567L8.6655 10.2892C8.9508 10.1767 9.1767 9.9508 9.2892 9.6655L9.6567 8.7337C9.7123 8.5926 9.8485 8.5 10 8.5C10.1515 8.5 10.2877 8.5926 10.3433 8.7337Z'
 
     function BookmarkSparkleIcon(props) {
       const saved = props.saved === true
       const busy = props.busy === true
       const size = props.size || 16
-      const cls = 'pl-icon' + (saved ? ' is-saved' : '') + (busy ? ' is-busy' : '') + (props.className ? ' ' + props.className : '')
+      const cls = 'pl-icon pl-brand-mark' + (saved ? ' is-saved' : '') + (busy ? ' is-busy' : '') + (props.className ? ' ' + props.className : '')
       const svgProps = {
         className: cls,
-        viewBox: '0 0 20 20',
+        viewBox: BOOKMARK_VIEW_BOX,
         width: size,
         height: size,
         'aria-hidden': 'true',
         focusable: 'false',
-      }
-      if (saved) {
-        return h('svg', svgProps,
-          h('path', { className: 'pl-bookmark-fill', d: BOOKMARK_PATH, fill: 'currentColor' }),
-          h('path', {
-            className: 'pl-check', d: 'M7.3 9.35l1.85 1.85 3.6-3.8',
-            fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round',
-          }))
       }
       return h('svg', svgProps,
-        h('path', { d: BOOKMARK_PATH, fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinejoin: 'round' }),
-        busy
-          ? h('circle', { className: 'pl-busy-dot', cx: 15.3, cy: 5, r: 1.7, fill: 'currentColor' })
-          : h('path', { className: 'pl-sparkle', d: SPARKLE_PATH, fill: 'currentColor' }))
-    }
-
-    function SparkleGlyph(props) {
-      const size = props.size || 14
-      return h('svg', {
-        className: props.className || 'pl-sparkle-glyph',
-        viewBox: '0 0 20 20',
-        width: size,
-        height: size,
-        'aria-hidden': 'true',
-        focusable: 'false',
-      }, h('path', { d: SPARKLE_CENTER_PATH, fill: 'currentColor' }))
+        h('path', {
+          className: 'pl-bookmark-outline', d: BOOKMARK_PATH, fill: 'none', stroke: 'currentColor',
+          strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round',
+        }),
+        h('path', {
+          className: 'pl-bookmark-sparkles', d: BOOKMARK_SPARKLES_PATH, fill: 'currentColor', stroke: 'none',
+        }))
     }
 
     function RefreshGlyph() {
@@ -1273,6 +1283,7 @@ window.__ModuleLoader__.load({
       const [savingAdd, setSavingAdd] = useState(false)
       const [editingId, setEditingId] = useState(null)
       const [draft, setDraft] = useState('')
+      const [titleDraft, setTitleDraft] = useState('')
       const [editError, setEditError] = useState(null)
       const [savingEdit, setSavingEdit] = useState(false)
       const [confirmId, setConfirmId] = useState(null)
@@ -1293,6 +1304,7 @@ window.__ModuleLoader__.load({
       const prompts = state && Array.isArray(state.prompts) ? state.prompts : []
       const limits = state && state.limits && typeof state.limits === 'object' ? state.limits : DEFAULT_LIMITS
       const maxBodyChars = Number.isFinite(limits.maxBodyChars) ? limits.maxBodyChars : DEFAULT_LIMITS.maxBodyChars
+      const maxTitleChars = Number.isFinite(limits.maxTitleChars) ? limits.maxTitleChars : DEFAULT_LIMITS.maxTitleChars
       const corrupt = Boolean(state && state.corrupt === true)
       const statusName = state && state.status ? state.status : 'idle'
       const storeError = state && state.error ? String(state.error) : null
@@ -1369,6 +1381,7 @@ window.__ModuleLoader__.load({
         if (!corrupt) return
         setEditingId(null)
         setDraft('')
+        setTitleDraft('')
         setEditError(null)
         setSavingEdit(false)
         setConfirmId(null)
@@ -1378,6 +1391,7 @@ window.__ModuleLoader__.load({
         if (editingId !== null && !prompts.some(function has(p) { return p && p.id === editingId })) {
           setEditingId(null)
           setDraft('')
+          setTitleDraft('')
           setEditError(null)
           setSavingEdit(false)
         }
@@ -1417,6 +1431,7 @@ window.__ModuleLoader__.load({
         if (editingId !== null) {
           setEditingId(null)
           setDraft('')
+          setTitleDraft('')
           setEditError(null)
           setSavingEdit(false)
         }
@@ -1469,6 +1484,7 @@ window.__ModuleLoader__.load({
         if (corrupt) return
         setEditingId(prompt.id)
         setDraft(typeof prompt.body === 'string' ? prompt.body : '')
+        setTitleDraft(typeof prompt.title === 'string' ? prompt.title : '')
         setEditError(null)
         setSavingEdit(false)
         setConfirmId(null)
@@ -1477,6 +1493,7 @@ window.__ModuleLoader__.load({
       const cancelEdit = useCallback(function cancelEdit() {
         setEditingId(null)
         setDraft('')
+        setTitleDraft('')
         setEditError(null)
         setSavingEdit(false)
         focusSearchIfDialog()
@@ -1486,27 +1503,50 @@ window.__ModuleLoader__.load({
         if (savingEdit || corrupt) return
         const value = draft
         const chars = countChars(value)
+        const nextTitle = normalizeManualTitle(titleDraft)
+        const titleChars = countChars(nextTitle)
         if (value.trim() === '') { setEditError(t('tabUi.blank')); return }
         if (chars > maxBodyChars) { setEditError(t('tabUi.tooLong', { count: chars, max: maxBodyChars })); return }
+        if (nextTitle === '') { setEditError(t('tabUi.titleBlank')); return }
+        if (titleChars > maxTitleChars) { setEditError(t('tabUi.titleTooLong', { count: titleChars, max: maxTitleChars })); return }
+        const bodyChanged = value !== prompt.body
+        const titleChanged = nextTitle !== prompt.title
+        if (!bodyChanged && !titleChanged) {
+          setEditingId(null)
+          setDraft('')
+          setTitleDraft('')
+          setEditError(null)
+          showStatus(t('tabUi.editUnchanged'))
+          return
+        }
+        const patch = {}
+        if (bodyChanged) patch.body = value
+        if (titleChanged) patch.title = nextTitle
         setSavingEdit(true)
         setEditError(null)
         void (async function runEdit() {
           try {
-            const updated = await store.editPrompt(prompt.id, value)
+            const updated = await store.editPrompt(prompt.id, patch)
             setSavingEdit(false)
             setEditingId(null)
             setDraft('')
+            setTitleDraft('')
             setEditError(null)
-            showStatus(updated && updated.titleState === 'pending' ? t('tabUi.editSaved') : t('tabUi.editUnchanged'))
+            if (updated && updated.titleState === 'pending') showStatus(t('tabUi.editSaved'))
+            else if (titleChanged) showStatus(t('tabUi.editSavedTitle'))
+            else showStatus(t('tabUi.editSavedBody'))
           } catch (error) {
             setSavingEdit(false)
             const code = error && error.code
             if (code === 'duplicate') setEditError(t('tabUi.duplicate'))
             else if (code === 'body-too-long') setEditError(t('tabUi.tooLong', { count: chars, max: maxBodyChars }))
             else if (code === 'empty-body') setEditError(t('tabUi.blank'))
+            else if (code === 'title-too-long') setEditError(t('tabUi.titleTooLong', { count: countChars(normalizeManualTitle(titleDraft)), max: maxTitleChars }))
+            else if (code === 'empty-title') setEditError(t('tabUi.titleBlank'))
             else if (code === 'prompt-not-found') {
               setEditingId(null)
               setDraft('')
+              setTitleDraft('')
               showStatus(t('tabUi.notFound'), 'error')
             } else if (code === STORE_CORRUPT) {
               showStatus(t('tabUi.corruptBody'), 'error')
@@ -1515,7 +1555,7 @@ window.__ModuleLoader__.load({
             }
           }
         })()
-      }, [savingEdit, corrupt, draft, maxBodyChars, store, t, showStatus])
+      }, [savingEdit, corrupt, draft, titleDraft, maxBodyChars, maxTitleChars, store, t, showStatus])
 
       const regenerate = useCallback(function regenerate(prompt) {
         if (corrupt || prompt.titleState === 'pending') return
@@ -1633,7 +1673,7 @@ window.__ModuleLoader__.load({
               'data-pl-title-pending': '1',
               'aria-label': t('tabUi.namingLabel'),
             },
-              h(SparkleGlyph, { className: 'pl-naming-sparkle', size: 12 }),
+              h(BookmarkSparkleIcon, { className: 'pl-naming-sparkle', size: 12 }),
               h('span', { className: 'pl-naming', 'aria-hidden': 'true' }, t('tabUi.naming')),
               h('span', { className: 'pl-dots', 'aria-hidden': 'true' }, h('i', { key: 'a' }), h('i', { key: 'b' }), h('i', { key: 'c' })),
               h('span', { className: 'pl-sr' }, t('tabUi.namingLabel')))
@@ -1654,8 +1694,14 @@ window.__ModuleLoader__.load({
         const regenPending = pendingTitle || isPendingKey(state, 'title:' + p.id)
         const deleteBusy = isPendingKey(state, 'delete:' + p.id)
         const draftChars = isEditing ? countChars(draft) : 0
-        const overLimit = isEditing && draftChars > maxBodyChars
-        const inlineError = isEditing ? (editError || (overLimit ? t('tabUi.tooLong', { count: draftChars, max: maxBodyChars }) : null)) : null
+        const titleChars = isEditing ? countChars(normalizeManualTitle(titleDraft)) : 0
+        const bodyOverLimit = isEditing && draftChars > maxBodyChars
+        const titleOverLimit = isEditing && titleChars > maxTitleChars
+        const inlineError = isEditing
+          ? (editError
+              || (titleOverLimit ? t('tabUi.titleTooLong', { count: titleChars, max: maxTitleChars }) : null)
+              || (bodyOverLimit ? t('tabUi.tooLong', { count: draftChars, max: maxBodyChars }) : null))
+          : null
 
         const main = isEditing
           ? h('div', { className: 'pl-title-row pl-static-title' }, titleEl, badge)
@@ -1676,6 +1722,33 @@ window.__ModuleLoader__.load({
 
         const editor = isEditing
           ? h('div', { className: 'pl-editor', 'data-pl-editor': '1' },
+              h('div', { className: 'pl-title-field' },
+                h('div', { className: 'pl-field-head' },
+                  h('label', {
+                    className: 'pl-field-label',
+                    htmlFor: 'pl-edit-title-' + variant + '-' + p.id,
+                  }, t('tabUi.editingTitle')),
+                  h('span', {
+                    className: 'pl-title-char-count' + (titleOverLimit ? ' is-over' : ''),
+                    'data-pl-title-char-count': '1',
+                  }, t('tabUi.charCount', { count: titleChars, max: maxTitleChars }))),
+                h('input', {
+                  id: 'pl-edit-title-' + variant + '-' + p.id,
+                  type: 'text',
+                  className: 'pl-title-input',
+                  'data-pl-edit-title': '1',
+                  'aria-label': t('tabUi.editingTitle'),
+                  'aria-invalid': titleOverLimit ? 'true' : undefined,
+                  placeholder: t('tabUi.titlePlaceholder'),
+                  value: titleDraft,
+                  spellCheck: false,
+                  autoComplete: 'off',
+                  onChange: function onTitleDraftChange(event) {
+                    setTitleDraft(event && event.target ? event.target.value : '')
+                    if (editError) setEditError(null)
+                  },
+                  onKeyDown: function onTitleKeyDown(event) { onEditorKeyDown(event, p) },
+                })),
               h('textarea', {
                 className: 'pl-textarea',
                 'data-pl-edit-body': '1',
@@ -1692,7 +1765,7 @@ window.__ModuleLoader__.load({
               }),
               h('div', { className: 'pl-editor-bar' },
                 h('span', {
-                  className: 'pl-char-count' + (overLimit ? ' is-over' : ''),
+                  className: 'pl-char-count' + (bodyOverLimit ? ' is-over' : ''),
                   'data-pl-char-count': '1',
                 }, t('tabUi.charCount', { count: draftChars, max: maxBodyChars })),
                 inlineError ? h('span', { className: 'pl-inline-error', role: 'alert', 'data-pl-edit-error': '1' }, inlineError) : null,
@@ -1890,7 +1963,7 @@ window.__ModuleLoader__.load({
         h('header', { className: 'pl-head' },
           h('div', { className: 'pl-head-top' },
             h('div', { className: 'pl-brand' },
-              h(SparkleGlyph, { className: 'pl-brand-sparkle', size: 15 }),
+              h(BookmarkSparkleIcon, { className: 'pl-brand-logo', size: 18 }),
               variant === 'tab' ? h('h2', { className: 'pl-heading' }, t('tab.title')) : null),
             h('span', {
               className: 'pl-count',
@@ -2178,7 +2251,7 @@ window.__ModuleLoader__.load({
           title: t('launcher.tooltip'),
           onClick: openDialog,
         },
-          h(SparkleGlyph, { className: 'pl-launcher-glyph', size: 13 }),
+          h(BookmarkSparkleIcon, { className: 'pl-launcher-glyph', size: 15 }),
           h('span', { className: 'pl-launcher-label' }, t('launcher.label')),
           h('span', {
             className: 'pl-launcher-count',
@@ -2223,7 +2296,10 @@ window.__ModuleLoader__.load({
 .pl-head{flex:none;display:flex;flex-direction:column;gap:8px;padding:10px 12px 8px;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.16))}
 .pl-head-top{display:flex;align-items:center;gap:8px;min-width:0}
 .pl-brand{display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto}
-.pl-brand-sparkle{color:var(--dsw-alias-label-accent,var(--dsw-alias-state-business-primary,#4d6bfe));flex:none}
+.pl-icon{display:block;flex:none}
+.pl-brand-mark{color:#ea580c}
+.pl-brand-logo{flex:none}
+body[data-ds-dark-theme] .pl-brand-mark{color:#ff9a52}
 .pl-heading{margin:0;font-size:14px;font-weight:600;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pl-count{display:inline-flex;align-items:center;justify-content:center;flex:none;min-width:20px;height:18px;padding:0 6px;border-radius:999px;background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));color:var(--dsw-alias-label-secondary,inherit);font-size:11px;line-height:16px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .pl-icon-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;padding:0;border:1px solid transparent;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-tertiary,inherit);cursor:pointer;transition:background .12s ease,color .12s ease}
@@ -2247,7 +2323,7 @@ window.__ModuleLoader__.load({
 .pl-static-title{padding:0}
 .pl-title{display:inline-block;min-width:0;max-width:100%;font-size:13px;font-weight:600;line-height:19px;color:var(--dsw-alias-label-primary,inherit);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
 .pl-title-pending{display:inline-flex;align-items:center;gap:4px;color:var(--dsw-alias-label-secondary,inherit);font-weight:500}
-.pl-naming-sparkle{color:var(--dsw-alias-state-warn-primary,var(--dsw-alias-label-accent,#f0a020));flex:none;transform-box:fill-box;transform-origin:center;animation:pl-pulse 1.6s ease-in-out infinite}
+.pl-naming-sparkle{flex:none;transform-box:fill-box;transform-origin:center;animation:pl-pulse 1.6s ease-in-out infinite}
 .pl-naming{display:inline}
 .pl-dots{display:inline-flex;align-items:center;gap:2px;margin-left:3px}
 .pl-dots i{display:inline-block;width:3px;height:3px;border-radius:50%;background:currentColor;opacity:.25;animation:pl-dot 1.1s ease-in-out infinite}
@@ -2274,6 +2350,15 @@ window.__ModuleLoader__.load({
 .pl-confirm{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:7px 8px;border-radius:var(--dsw-radius-sm,8px);border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 26%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 8%,transparent);animation:pl-slide-in .16s ease-out}
 .pl-confirm-text{flex:1 1 100%;font-size:12px;font-weight:500;line-height:17px;color:var(--dsw-alias-label-primary,inherit)}
 .pl-editor{display:flex;flex-direction:column;gap:6px;animation:pl-slide-in .16s ease-out}
+.pl-title-field{display:flex;flex-direction:column;gap:4px}
+.pl-field-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.pl-field-label{font-size:11.5px;font-weight:600;line-height:16px;color:var(--dsw-alias-label-secondary,inherit)}
+.pl-title-char-count{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,inherit);font-variant-numeric:tabular-nums}
+.pl-title-char-count.is-over{color:var(--dsw-alias-state-error-primary,#e5484d)}
+.pl-title-input{width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.28));border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-base,#fff);color:inherit;font:inherit;font-size:12.5px;line-height:18px;outline:none}
+.pl-title-input::placeholder{color:var(--dsw-alias-label-tertiary,inherit)}
+.pl-title-input:focus{border-color:var(--dsw-alias-border-accent,var(--dsw-alias-label-accent,#6384ff));box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-border-accent,#6384ff) 22%,transparent)}
+.pl-title-input[aria-invalid="true"]{border-color:var(--dsw-alias-state-error-primary,#e5484d)}
 .pl-textarea{width:100%;box-sizing:border-box;min-height:92px;resize:vertical;padding:7px 8px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.28));border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-base,#fff);color:inherit;font:inherit;font-size:12.5px;line-height:1.5;outline:none}
 .pl-textarea:focus{border-color:var(--dsw-alias-border-accent,var(--dsw-alias-label-accent,#6384ff));box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-border-accent,#6384ff) 22%,transparent)}
 .pl-editor-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
@@ -2290,7 +2375,8 @@ window.__ModuleLoader__.load({
 .pl-add-bar .pl-inline-error{flex:1 1 100%;order:3}
 .pl-add-actions{display:flex;align-items:center;gap:4px;margin-left:auto}
 .pl-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;min-height:100%;box-sizing:border-box;max-width:420px;margin:0 auto;padding:28px 22px;text-align:center}
-.pl-empty-art{display:flex;align-items:center;justify-content:center;width:52px;height:52px;margin-bottom:2px;border-radius:16px;background:color-mix(in srgb,var(--dsw-alias-interactive-bg-accent,#6384ff) 12%,transparent);color:var(--dsw-alias-label-accent,var(--dsw-alias-state-business-primary,#4d6bfe))}
+.pl-empty-art{display:flex;align-items:center;justify-content:center;width:52px;height:52px;margin-bottom:2px;border-radius:16px;background:color-mix(in srgb,#ea580c 12%,transparent);color:#ea580c}
+body[data-ds-dark-theme] .pl-empty-art{background:color-mix(in srgb,#ff9a52 14%,transparent);color:#ff9a52}
 .pl-empty-title{margin:0;font-size:14px;font-weight:600;line-height:20px;color:var(--dsw-alias-label-primary,inherit)}
 .pl-empty-body{margin:0;font-size:12px;line-height:1.6;color:var(--dsw-alias-label-secondary,inherit)}
 .pl-empty-hint{margin:2px 0 0;font-size:11px;line-height:1.5;color:var(--dsw-alias-label-tertiary,inherit)}
@@ -2319,11 +2405,9 @@ window.__ModuleLoader__.load({
 .pl-action.is-saved{color:var(--dsw-alias-label-accent,var(--dsw-alias-interactive-bg-accent,#4d6bfe));cursor:default}
 .pl-action.is-busy{cursor:progress}
 .pl-action[aria-disabled="true"]{cursor:default}
-.pl-icon.is-saved svg,.pl-action.is-saved svg,.pl-pill.is-saved svg{animation:pl-pop .32s cubic-bezier(.34,1.56,.64,1)}
-.pl-sparkle{fill:var(--dsw-alias-state-warn-primary,#f0a020);transform-box:fill-box;transform-origin:center;animation:pl-twinkle 3.6s ease-in-out infinite}
-.pl-action:hover .pl-sparkle,.pl-pill:hover .pl-sparkle{animation-duration:1.2s}
-.pl-check{stroke:var(--dsw-alias-label-on-color,#fff)}
-.pl-busy-dot{fill:var(--dsw-alias-label-accent,var(--dsw-alias-state-business-primary,#4d6bfe));transform-box:fill-box;transform-origin:center;animation:pl-pulse .9s ease-in-out infinite}
+.pl-action.is-saved svg,.pl-pill.is-saved svg{animation:pl-pop .32s cubic-bezier(.34,1.56,.64,1)}
+.pl-icon.is-saved .pl-bookmark-outline{fill:currentColor;fill-opacity:.2}
+.pl-icon.is-busy .pl-bookmark-sparkles{transform-box:fill-box;transform-origin:center;animation:pl-pulse .9s ease-in-out infinite}
 .pl-action-toast{position:absolute;right:0;bottom:calc(100% + 6px);z-index:30;display:inline-block;width:max-content;max-width:min(240px,70vw);padding:5px 9px;border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-tooltip-bg,#2b2c2f);color:var(--dsw-alias-tooltip-label,#fff);font-size:11.5px;line-height:16px;overflow-wrap:anywhere;pointer-events:none;box-shadow:0 6px 18px rgba(0,0,0,.18);animation:pl-toast-in .18s ease-out}
 .pl-action-toast.is-error{background:var(--dsw-alias-state-error-primary,#e5484d);color:var(--dsw-alias-label-on-color,#fff);animation:pl-toast-in .18s ease-out,pl-shake .28s ease-in-out .18s}
 .pl-fence{position:relative;display:block;min-width:0;padding-bottom:30px}
@@ -2338,12 +2422,11 @@ window.__ModuleLoader__.load({
 .pl-pill.is-busy{cursor:progress}
 .pl-pill[aria-disabled="true"]{cursor:default}
 .pl-pill:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4d6bfe);outline-offset:2px}
-.pl-sparkle-glyph{display:block}
 .pl-launcher-wrap{display:inline-flex;align-items:center;flex:none;min-width:0}
 .pl-launcher{appearance:none;display:inline-flex;align-items:center;gap:4px;height:calc(28px + var(--dsh-content-font-delta,0px));padding:0 7px;border:1px solid transparent;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-secondary,inherit);font:inherit;font-size:calc(12px + var(--dsh-content-font-delta,0px));line-height:16px;white-space:nowrap;cursor:pointer;transition:background .14s ease,color .14s ease,border-color .14s ease}
 .pl-launcher:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));color:var(--dsw-alias-label-primary,inherit)}
 .pl-launcher:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4d6bfe);outline-offset:1px}
-.pl-launcher-glyph{display:block;flex:none;color:var(--dsw-alias-label-accent,var(--dsw-alias-state-business-primary,#4d6bfe))}
+.pl-launcher-glyph{display:block;flex:none}
 .pl-launcher-label{display:inline}
 .pl-launcher-count{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));color:var(--dsw-alias-label-tertiary,inherit);font-size:10px;line-height:16px;font-variant-numeric:tabular-nums}
 .pl-dialog-backdrop{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(9,9,11,.45);animation:pl-fade-in .14s ease-out}
@@ -2357,7 +2440,6 @@ window.__ModuleLoader__.load({
 @keyframes pl-spin{to{transform:rotate(360deg)}}
 @keyframes pl-pulse{0%,100%{opacity:.45;transform:scale(.86)}50%{opacity:1;transform:scale(1)}}
 @keyframes pl-dot{0%,80%,100%{opacity:.25;transform:translateY(0)}40%{opacity:.95;transform:translateY(-2px)}}
-@keyframes pl-twinkle{0%,100%{transform:scale(.72) rotate(0deg);opacity:.55}50%{transform:scale(1.08) rotate(18deg);opacity:1}}
 @keyframes pl-pop{0%{transform:scale(.72)}55%{transform:scale(1.12)}100%{transform:scale(1)}}
 @keyframes pl-toast-in{from{opacity:0;transform:translateY(4px) scale(.96)}to{opacity:1;transform:translateY(0) scale(1)}}
 @keyframes pl-slide-in{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}
@@ -2383,7 +2465,7 @@ window.__ModuleLoader__.load({
 @media (prefers-reduced-motion:reduce){
 .pl-root *,.pl-action-wrap *,.pl-launcher-wrap *,.pl-dialog-backdrop,.pl-dialog,.pl-dialog *{transition:none!important;animation:none!important;scroll-behavior:auto!important}
 .pl-action-toast,.pl-status:not(:empty),.pl-confirm,.pl-editor,.pl-fence-toast{animation:none!important;transform:none!important}
-.pl-sparkle,.pl-naming-sparkle,.pl-busy-dot,.pl-dots i,.pl-spinner,.pl-refresh-glyph{animation:none!important;transform:none!important}
+.pl-brand-mark,.pl-naming-sparkle,.pl-dots i,.pl-spinner,.pl-refresh-glyph{animation:none!important;transform:none!important}
 .pl-dots i{opacity:.6}
 .pl-spinner{opacity:.8}
 .pl-action-toast{translate:none!important}
@@ -2504,7 +2586,7 @@ window.__ModuleLoader__.load({
       CSS,
       appRoot, apiUrl, createApi,
       createPromptStore, getSharedStore, disposeSharedStore, useStoreState,
-      normalizeNewlines, countChars, makeSnippet, formatTimestamp, shortSessionId, isoTime, unrefTimer,
+      normalizeNewlines, normalizeManualTitle, countChars, makeSnippet, formatTimestamp, shortSessionId, isoTime, unrefTimer,
       sortPrompts, upsertPrompt, removePrompt,
       findSavedMessage, hasSavedMessage, findSavedBlock, hasSavedBlock,
       matchesQuery, filterPrompts,
@@ -2514,7 +2596,8 @@ window.__ModuleLoader__.load({
       insertPrompt, copyToClipboard,
       buildTabDefinition,
       injectCss,
-      BookmarkSparkleIcon, SparkleGlyph, RefreshGlyph, WarnGlyph,
+      BOOKMARK_VIEW_BOX, BOOKMARK_PATH, BOOKMARK_SPARKLES_PATH,
+      BookmarkSparkleIcon, RefreshGlyph, WarnGlyph,
       SavePromptAction, PromptFenceLayer, PromptLibraryTab,
       PromptLibraryPanel, PromptLibraryDialog, PromptLibraryLauncher,
     }

@@ -4,8 +4,9 @@
 bookmark beside any finished reply, and a reusable prompt lands in a
 searchable library reachable from the right sidebar or a compact **Prompts**
 button in the composer. You can also add a prompt body manually. The name is
-handled automatically by a DSH auxiliary-model task — the user never types,
-edits, or generates a title by hand.
+handled automatically by a DSH auxiliary-model task, and you can replace it
+with your own title at any time. **Regenerate title** remains available
+whenever you want a fresh automatic suggestion.
 
 Targets **DeepSeek Harness 0.4.x** only.
 
@@ -16,9 +17,9 @@ Published on npm as **`@intelfabs/dsh-prompt-library`**.
 - **One-click save with honest extraction.** Every finalized assistant reply
   with text gets a small bookmark-and-sparkle action beside copy, feedback,
   and branch. One click saves immediately; there is no chooser dialog, form,
-  or title field. The button morphs into a check/filled bookmark and shows a
-  short toast. That toast distinguishes **a prompt was saved** from **the full
-  reply was saved** so nothing is silently lost.
+  or title field. The button shows its saved state and a short toast. That
+  toast distinguishes **a prompt was saved** from **the full reply was saved**
+  so nothing is silently lost.
 - **Deterministic extraction, optional selection.** For a reply action the
   browser sends only `(sessionId, messageId)`. The host resolves the finalized
   Markdown from DSH's session persistence and deterministically extracts:
@@ -85,12 +86,12 @@ Published on npm as **`@intelfabs/dsh-prompt-library`**.
   sanitized limit. If the model returns a confidently wrong language, the job
   retries once with the same target and then falls back to the deterministic
   body-derived title. Failures/timeouts never lose or block the prompt; a
-  fallback title can be retried with the **Regenerate title** button (never
-  an input).
+  fallback title can be retried with the **Regenerate title** button.
 - **Manual add.** The header and empty state offer **Add prompt**. It opens an
   inline body-only form with validation and Save/Cancel. There is no title
   field: the body is stored with `source: null` and titled automatically.
-  Duplicate, over-limit, and other errors keep the draft so nothing is lost.
+  The resulting title is editable afterwards like any other title. Duplicate,
+  over-limit, and other errors keep the draft so nothing is lost.
 - **Prompt Library tab.** A right-sidebar tab type, **Prompt Library**
   (`prompt-library`), lists prompts newest first with search across title,
   body, and source session. Pending titles show an animated **Naming…**
@@ -109,9 +110,18 @@ Published on npm as **`@intelfabs/dsh-prompt-library`**.
   body into the current composer at the retained caret. It never submits the
   message. If the composer isn't reachable, the body is copied to the
   clipboard instead.
-- **Edit body, regenerate title, delete with confirmation.** Editing changes
-  only the body and automatically requeues title generation. Delete asks for
-  an inline confirmation first. The UI contains no title input anywhere.
+- **Edit title and body, regenerate title, delete with confirmation.** **Edit**
+  opens a title field above the body editor. Saving your own title marks it as
+  user-authored; later body-only edits keep it instead of overwriting it.
+  Leaving the title untouched on an automatic prompt keeps the existing
+  body-edit re-naming flow. **Regenerate title** explicitly replaces either an
+  automatic or custom title with a fresh auxiliary-model result. Delete asks
+  for an inline confirmation first.
+- **One orange bookmark-sparkle mark.** The conversation save action, prompt
+  fence pill, sidebar and popup header, footer **Prompts** button, and empty
+  state all use the same supplied bookmark-and-two-sparkles artwork. It is
+  orange in both themes (`#ea580c` light, `#ff9a52` dark) and uses a fitted
+  square viewBox calculated from the stroke-expanded artwork bounds.
 - **Crash-safe local storage.** `$DSH_HOME/dsh-prompt-library/prompts.v1.json`
   is written atomically with serialized mutations, content-hash dedupe,
   bounded body length and prompt count. A damaged file is reported clearly
@@ -136,14 +146,14 @@ dsh plugin --profile <name> add @intelfabs/dsh-prompt-library
 Or install a local tarball:
 
 ```sh
-dsh plugin --profile <name> add ./intelfabs-dsh-prompt-library-0.2.2.tgz
+dsh plugin --profile <name> add ./intelfabs-dsh-prompt-library-0.3.0.tgz
 ```
 
 For example, from the folder containing this package:
 
 ```sh
 npm pack
-dsh plugin --profile web add ./intelfabs-dsh-prompt-library-0.2.2.tgz
+dsh plugin --profile web add ./intelfabs-dsh-prompt-library-0.3.0.tgz
 ```
 
 After installation, reload the page. If DSH reports `restart-required`,
@@ -170,8 +180,8 @@ intend to clear the library.
 | Search | Type in the search box, or press `/` while the tab is visible. `Esc` clears. |
 | Insert into the composer | Click a prompt card's main area or press Enter on it. The body lands at the caret in the current composer and is **not** sent. |
 | Copy when no composer | Click the card anyway. If the current composer cannot be reached, the body is copied to the clipboard and the tab says so. |
-| Edit | **Edit** opens an inline body editor. Save (or Ctrl/Cmd+Enter) updates the body and requeues automatic naming. Esc cancels. |
-| Regenerate a title | **Regenerate title** (also `Retry title` after fallback) sets the prompt back to pending and asks the auxiliary task again. It is a button, never a text field. |
+| Edit | **Edit** opens an inline title field and body editor. Change either or both, then Save (or Ctrl/Cmd+Enter). Editing only the body of an automatic prompt requeues naming; a custom title is kept on later body edits. Esc cancels. |
+| Regenerate a title | **Regenerate title** (also `Retry title` after fallback) sets the prompt back to pending and asks the auxiliary task again. It replaces a custom title only when you explicitly choose it. |
 | Delete | **Delete** reveals an inline "Delete this prompt?" confirmation; choose **Delete prompt** or **Cancel**. |
 
 ## Automatic titles
@@ -202,11 +212,15 @@ shared auxiliary selection (the default) or pin an explicit provider/model.
 | State | Meaning | Library display |
 | --- | --- | --- |
 | `pending` | Saved and persisted; title job queued or running. | Animated **Naming…** placeholder. |
-| `ready` | Auxiliary task returned a valid title that passed sanitization. | The generated title. |
+| `ready` | Auxiliary task returned a valid title that passed sanitization, or the user saved a custom title (`titleSource: "user"`). | The generated or custom title. |
 | `fallback` | Task failed, timed out, returned unusable output, or no route was available. The prompt is still saved in full. | Deterministic title derived from the body, plus a subtle **Fallback** marker and retry button. |
 
-Editing the body requeues naming. Restarting DSH resumes every prompt left in
-`pending`. Title sanitization strips terminal/directional controls, Markdown
+Editing only the body of an automatically titled prompt requeues naming.
+Body-only edits keep a user-authored title, and editing the title saves it as
+`ready` with `titleSource: "user"`. **Regenerate title** explicitly moves any
+prompt back to `pending` and requests a fresh automatic title. Restarting DSH
+resumes every prompt left in `pending`. Title sanitization strips
+terminal/directional controls, Markdown
 wrappers, and leading labels, then enforces the 60-character limit.
 The title target language is inferred from the stored body alone (extracted
 prompts, blocks, edits, and manual adds all use the same path). A confidently
@@ -217,7 +231,8 @@ body-derived fallback title with a bounded language-mismatch diagnostic.
 
 - Durable file: `$DSH_HOME/dsh-prompt-library/prompts.v1.json`.
 - Envelope version `1`; every record carries `id`, `body`, `bodyHash`,
-  `title`, `titleState`, timestamps, and bounded source metadata.
+  `title`, `titleState`, timestamps, and bounded source metadata. Settled
+  titles also carry `titleSource`: `auxiliary`, `fallback`, or `user`.
 - Default limits: **500** prompts, **50,000** characters per body, **60**
   characters per title, **131,072** byte requests, 15 s title timeout, 2
   concurrent title jobs, 4 s selector timeout, 64 selector tokens, and 6,000

@@ -11,7 +11,7 @@ const json = async name => JSON.parse(await read(name))
 test('package.json declares the v0.2 identity, 0.4.x-only compatibility and optional runtime peers', async () => {
   const pkg = await json('package.json')
   assert.equal(pkg.name, '@intelfabs/dsh-prompt-library')
-  assert.equal(pkg.version, '0.2.2')
+  assert.equal(pkg.version, '0.3.0')
   assert.equal(pkg.type, 'module')
   assert.equal(pkg.main, 'index.js')
   assert.equal(pkg.license, 'MIT')

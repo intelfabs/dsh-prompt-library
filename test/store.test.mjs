@@ -181,6 +181,84 @@ test('updateBody requeues titles, no-ops on identical normalized bodies and reje
   await rejectsWithCode(store.updateBody(second.prompt.id, 42), 'INVALID_BODY')
 })
 
+test('manual titles persist as user-authored, survive body edits, and regeneration can replace them', async t => {
+  const { store, stateDir, filePath } = await setupStore(t)
+  const saved = await store.save({ body: 'Original body', source: null })
+  const id = saved.prompt.id
+  const automatic = await store.finalizeTitle(id, () => ({
+    title: 'Automatic title', titleState: 'ready', titleSource: 'auxiliary',
+  }))
+
+  const manual = await store.updateTitle(id, '  My   chosen\r\ntitle  ')
+  assert.equal(manual.changed, true)
+  assert.equal(manual.titleChanged, true)
+  assert.equal(manual.bodyChanged, false)
+  assert.equal(manual.prompt.title, 'My chosen title')
+  assert.equal(manual.prompt.titleState, 'ready')
+  assert.equal(manual.prompt.titleSource, 'user')
+  assert.equal(manual.prompt.body, 'Original body')
+  assert.equal(manual.prompt.bodyHash, saved.prompt.bodyHash)
+  assert.ok(manual.prompt.titledAt >= automatic.prompt.titledAt)
+  assert.equal('titleError' in manual.prompt, false)
+  assert.deepEqual(JSON.parse(await readFile(filePath, 'utf8')).prompts, [manual.prompt])
+
+  // The new provenance/hash shape is accepted by a fresh store instance.
+  const reopened = createPromptStore({ stateDir })
+  assert.deepEqual(await reopened.get(id), manual.prompt)
+
+  // A body-only edit preserves a user title instead of starting automatic naming.
+  const bodyEdit = await store.updateBody(id, 'Edited body only')
+  assert.equal(bodyEdit.changed, true)
+  assert.equal(bodyEdit.bodyChanged, true)
+  assert.equal(bodyEdit.titleChanged, false)
+  assert.equal(bodyEdit.prompt.body, 'Edited body only')
+  assert.equal(bodyEdit.prompt.title, 'My chosen title')
+  assert.equal(bodyEdit.prompt.titleState, 'ready')
+  assert.equal(bodyEdit.prompt.titleSource, 'user')
+  assert.equal(bodyEdit.prompt.titledAt, manual.prompt.titledAt)
+
+  // A combined edit changes both fields in one durable write.
+  const both = await store.updatePrompt(id, { title: 'Both changed', body: 'Final body' })
+  assert.equal(both.changed, true)
+  assert.equal(both.titleChanged, true)
+  assert.equal(both.bodyChanged, true)
+  assert.equal(both.prompt.title, 'Both changed')
+  assert.equal(both.prompt.body, 'Final body')
+  assert.equal(both.prompt.titleSource, 'user')
+
+  // Explicitly naming an automatic title locks in the displayed wording even
+  // when the submitted text equals the generated value.
+  const second = await store.save({ body: 'Another body', source: null })
+  await store.finalizeTitle(second.prompt.id, () => ({
+    title: 'Generated title', titleState: 'ready', titleSource: 'auxiliary',
+  }))
+  const locked = await store.updateTitle(second.prompt.id, 'Generated title')
+  assert.equal(locked.changed, true)
+  assert.equal(locked.titleChanged, true)
+  assert.equal(locked.prompt.titleSource, 'user')
+
+  // Regeneration remains available: pending clears the old provenance and a
+  // later settlement restores an auxiliary title.
+  const pending = await store.setTitlePending(id)
+  assert.equal(pending.titleState, 'pending')
+  assert.equal(pending.title, 'Both changed')
+  assert.equal('titleSource' in pending, false)
+  assert.equal('titledAt' in pending, false)
+  const regenerated = await store.finalizeTitle(id, current => {
+    assert.equal(current.titleState, 'pending')
+    return { title: 'Regenerated title', titleState: 'ready', titleSource: 'auxiliary' }
+  })
+  assert.equal(regenerated.prompt.title, 'Regenerated title')
+  assert.equal(regenerated.prompt.titleSource, 'auxiliary')
+
+  const fileBefore = await readFile(filePath, 'utf8')
+  await rejectsWithCode(store.updateTitle(id, ' \n\t '), 'EMPTY_TITLE')
+  await rejectsWithCode(store.updateTitle(id, 'x'.repeat(61)), 'TITLE_TOO_LONG')
+  await rejectsWithCode(store.updateTitle(id, 42), 'INVALID_TITLE')
+  await rejectsWithCode(store.updateTitle('p_00000000-0000-4000-8000-000000000000', 'Missing'), 'PROMPT_NOT_FOUND')
+  assert.equal(await readFile(filePath, 'utf8'), fileBefore, 'rejected manual titles do not write')
+})
+
 test('setTitlePending re-queues a ready or fallback record and clears settlement metadata', async t => {
   const { store } = await setupStore(t)
   const { prompt } = await store.save({ body: 'Regenerate me', source: null })
@@ -377,6 +455,7 @@ test('schema and hash corruption cases are all refused with STORE_CORRUPT withou
     ['pending with titledAt', { version: 1, updatedAt: FIXED_NOW, prompts: [{ ...pending, titledAt: FIXED_NOW }] }],
     ['ready without titledAt', { version: 1, updatedAt: FIXED_NOW, prompts: [(() => { const copy = { ...valid }; delete copy.titledAt; return copy })()] }],
     ['ready with titleError', { version: 1, updatedAt: FIXED_NOW, prompts: [{ ...valid, titleError: 'oops' }] }],
+    ['ready with unknown source', { version: 1, updatedAt: FIXED_NOW, prompts: [{ ...valid, titleSource: 'other' }] }],
     ['fallback with wrong source', { version: 1, updatedAt: FIXED_NOW, prompts: [{ ...makeFallbackRecord(), titleSource: 'auxiliary' }] }],
     ['fallback diagnostic too long', { version: 1, updatedAt: FIXED_NOW, prompts: [{ ...makeFallbackRecord(), titleError: 'e'.repeat(201) }] }],
     ['negative timestamp', { version: 1, updatedAt: FIXED_NOW, prompts: [{ ...valid, createdAt: -5 }] }],

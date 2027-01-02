@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.0
+
+- Editable titles: **Edit** now opens a title field above the prompt body.
+  User-authored titles are saved atomically with `titleState:"ready"` and
+  `titleSource:"user"`, survive later body-only edits, and supersede any
+  in-flight automatic naming job. `PATCH /prompts/:id` accepts `title`,
+  `body`, or both; title validation returns `empty-title` / `title-too-long`.
+  **Regenerate title** remains the explicit action that replaces a custom
+  title with a fresh auxiliary-model result.
+- Shared orange brand mark: every plugin-owned logo surface now renders the
+  supplied bookmark-and-two-sparkles artwork through one
+  `BookmarkSparkleIcon` component. The fitted square `viewBox`
+  (`0.5 0.5 23 23`) is derived from the stroke-expanded bounds. The mark is
+  orange in light and dark themes, including saved and busy states. The
+  package `icon.svg` uses the same artwork on an orange tile.
+
 ## 0.2.2
 
 - Fix deterministic extraction for prompt-labelled sections that begin with a
